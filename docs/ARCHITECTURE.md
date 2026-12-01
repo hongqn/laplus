@@ -53,6 +53,8 @@ it: the core cannot reach the OS.
 
 - A session is (pid, start time) of the nearest agent process at or above the caller. Grants are per
   session and per `ItemKey`, last `LAPLUS_GRANT_TTL`, and die with the session (pruned by the keepalive).
+  A grant without a vault (`op://*/X`) covers X in any vault; a request without a vault is covered by a
+  grant in a named vault only when X is a 26-character item ID (titles can repeat across vaults).
 - Writes are approved every time and never cached.
 - `op run` and `op inject` only resolve references the gate approved; the daemon resolves them itself
   with `op read`.

@@ -191,6 +191,26 @@ fn item_without_vault_is_a_different_key() {
     assert_eq!(asked(&g).len(), 2);
 }
 
+/// The owner approved `op://*/I`: the item in any vault, so also in V.
+#[test]
+fn grant_for_any_vault_covers_a_named_vault() {
+    let g = gate();
+    op(&g, S1, &["item", "get", "I"]);
+    op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 1);
+}
+
+/// An item ID is unique across vaults, so `op item get <id>` after a read of
+/// `op://V/<id>` is the same item. A title is not (see the test above).
+#[test]
+fn item_id_without_vault_is_the_same_key() {
+    const ID: &str = "q2zm4ycw7xnkb3hd5tj8vrl6pa";
+    let g = gate();
+    op(&g, S1, &["read", &format!("op://Employee/{ID}/passwd")]);
+    op(&g, S1, &["item", "get", ID, "--format", "json"]);
+    assert_eq!(asked(&g).len(), 1);
+}
+
 #[test]
 fn other_session_asks_again() {
     let g = gate();

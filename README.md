@@ -38,7 +38,7 @@ agent Bash call ── op (laplus via symlink) ──unix socket──> laplus s
 
 | Command | Approval |
 |---|---|
-| `op read`, `op item get`, `op document get` | once per (session, item); other fields of the same item are covered |
+| `op read`, `op item get`, `op document get` | once per (session, item); other fields of the same item are covered, and so is the item asked for with or without its vault (by ID) |
 | `op run` (handled in the shim), `op inject` (handled in the daemon) | one prompt listing the items not yet approved; laplus resolves only those references itself |
 | `op item/document create, edit, delete, move, share` | every time, never cached; `field=value` values are masked in the prompt |
 | `op vault list`, `op item list`, `op whoami`, `--help` | none (names only), logged |

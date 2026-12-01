@@ -41,6 +41,25 @@ impl ItemKey {
             item: norm(item),
         }
     }
+
+    /// Whether a grant for `self` also covers a request for `other`. A grant
+    /// without a vault was approved as `op://*/item`, so it covers the item in
+    /// any vault. A request without a vault is covered by a grant in a named
+    /// vault only when the item is an ID: IDs are unique across vaults, titles
+    /// are not, and `op` could find a same-titled item in another vault.
+    pub fn covers(&self, other: &ItemKey) -> bool {
+        self.item == other.item
+            && (self.vault == other.vault
+                || self.vault.is_empty()
+                || (other.vault.is_empty() && is_item_id(&other.item)))
+    }
+}
+
+/// 1Password item IDs: 26 lowercase letters and digits.
+fn is_item_id(s: &str) -> bool {
+    s.len() == 26
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 impl fmt::Display for ItemKey {

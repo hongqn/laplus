@@ -483,9 +483,10 @@ impl<H: Host> Gate<H> {
         let held = grants.get(&session);
         let mut out: Vec<ItemKey> = vec![];
         for k in items {
-            let live = held
-                .and_then(|h| h.get(k))
-                .is_some_and(|t| now - t < self.grant_ttl);
+            let live = held.is_some_and(|h| {
+                h.iter()
+                    .any(|(g, t)| g.covers(k) && now - t < self.grant_ttl)
+            });
             if !live && !out.contains(k) {
                 out.push(k.clone());
             }
