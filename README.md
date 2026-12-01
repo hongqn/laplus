@@ -65,12 +65,16 @@ What has to hold for agents to use 1Password while you are out:
 - **laplus stays authorized.** It runs `op whoami` every 5 minutes so 1Password's CLI authorization
   (10 minutes idle) does not lapse. Its 12-hour cap still applies: authorize (one `op` call at the
   Mac) shortly before leaving.
-- **psycommux runs** and the phone is subscribed. Check with `laplus check-phone` (answer `y`).
+- **psycommux runs**, started from a cmux terminal that stays open, and the phone is subscribed.
+  Check with `laplus check-phone` (answer `y`).
   Approve within `LAPLUS_PHONE_TIMEOUT` (100 s, under an agent's 2-minute Bash timeout).
 - **Agents reach the shim.** `cargo xtask install` also points `/opt/homebrew/bin/op` at laplus, so
   sessions started before the PATH change go through it too. `brew upgrade 1password-cli` undoes
   that link (op then works without laplus); re-run install.
 - The Mac does not sleep (power adapter, `sleep 0`, lid open).
+- **A way back to the screen** for what only the Mac can do (unlock 1Password, authorize after the
+  12-hour cap or a daemon restart): macOS Screen Sharing on, reached from the phone with a VNC
+  client over Tailscale. In 1Password's dialog choose the password instead of Touch ID.
 
 ## Limits
 
