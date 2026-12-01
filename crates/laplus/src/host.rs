@@ -1,0 +1,195 @@
+//! [`SystemHost`]: the real [`Host`] the daemon runs the gate with.
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::Path;
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use laplus_core::{Answer, AuditEntry, Host, OpOutput, Prompt, Session};
+
+use crate::config::Config;
+use crate::{child, macos, phone};
+
+/// Caller variables passed on to `op`. Everything else comes from the daemon.
+const PASS_ENV: &[&str] = &[
+    "OP_ACCOUNT",
+    "OP_FORMAT",
+    "OP_ISO_TIMESTAMPS",
+    "OP_CACHE",
+    "OP_CONFIG_DIR",
+];
+
+/// Decides a [`Prompt`]. The daemon uses [`owner_approver`]; tests use fakes.
+pub type Approver = Box<dyn Fn(&Prompt) -> Answer + Send + Sync>;
+
+pub struct SystemHost {
+    cfg: Config,
+    approver: Approver,
+}
+
+impl std::fmt::Debug for SystemHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemHost")
+            .field("cfg", &self.cfg)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SystemHost {
+    pub fn new(cfg: Config, approver: Approver) -> Self {
+        Self { cfg, approver }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+}
+
+impl Host for SystemHost {
+    fn now(&self) -> f64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64())
+    }
+
+    fn ask(&self, prompt: &Prompt) -> Answer {
+        (self.approver)(prompt)
+    }
+
+    fn describe(&self, session: &Session) -> String {
+        macos::procs::describe(session)
+    }
+
+    fn run_op(
+        &self,
+        argv: &[String],
+        cwd: &str,
+        stdin: Option<&[u8]>,
+        caller_env: &BTreeMap<String, String>,
+    ) -> OpOutput {
+        // Through `laplus exec-op`, so op is its own responsible process: macOS
+        // lets 1Password-signed op read 1Password's app data, not laplus.
+        let mut cmd = Command::new(&self.cfg.launcher);
+        cmd.arg("exec-op")
+            .arg(&self.cfg.real_op)
+            .args(argv)
+            .env_clear();
+        // Proxies are dropped: op talks to the local app, and a proxy only gets in the way.
+        cmd.envs(std::env::vars().filter(|(k, _)| !k.to_lowercase().contains("proxy")));
+        cmd.envs(
+            caller_env
+                .iter()
+                .filter(|(k, _)| PASS_ENV.contains(&k.as_str())),
+        );
+        if Path::new(cwd).is_dir() {
+            cmd.current_dir(cwd);
+        }
+        match child::run(&mut cmd, stdin, self.cfg.op_timeout) {
+            Ok(Some(out)) => OpOutput {
+                rc: out.status.code().unwrap_or(1),
+                stdout: out.stdout,
+                stderr: out.stderr,
+            },
+            Ok(None) => OpOutput {
+                rc: 124,
+                stderr: b"laplus: op timed out (1Password locked or waiting for approval?)\n"
+                    .to_vec(),
+                ..OpOutput::default()
+            },
+            Err(e) => OpOutput {
+                rc: 127,
+                stderr: format!("laplus: cannot run {}: {e}\n", self.cfg.launcher.display())
+                    .into_bytes(),
+                ..OpOutput::default()
+            },
+        }
+    }
+
+    fn read_file(&self, path: &Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+
+    fn write_file(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        mode: u32,
+        overwrite: bool,
+    ) -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).mode(mode);
+        if overwrite {
+            opts.create(true).truncate(true);
+        } else {
+            opts.create_new(true);
+        }
+        let mut f = opts.open(path)?;
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
+        f.write_all(contents)
+    }
+
+    fn audit(&self, entry: &AuditEntry) {
+        let path = self.cfg.audit_log();
+        let line = match serde_json::to_string(entry) {
+            Ok(l) => l + "\n",
+            Err(_) => return,
+        };
+        let _ = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .mode(0o600)
+            .open(&path)
+            .and_then(|mut f| f.write_all(line.as_bytes()));
+    }
+}
+
+/// Ask the owner where they are: with Touch ID at the Mac, on the phone (via
+/// psycommux) when they are away (screen locked or idle for 2 minutes). A
+/// Touch ID dialog nobody answers falls back to the phone, for an owner who
+/// just walked away.
+pub fn owner_approver(cfg: &Config) -> Approver {
+    let cfg = cfg.clone();
+    Box::new(move |prompt: &Prompt| {
+        if macos::owner_away() {
+            return phone::ask(prompt, &cfg.phone_socket, cfg.phone_timeout);
+        }
+        match touchid(prompt, cfg.touchid_timeout) {
+            None => phone::ask(prompt, &cfg.phone_socket, cfg.phone_timeout),
+            Some(answer) => answer,
+        }
+    })
+}
+
+/// The Touch ID dialog, run as a child. `None` if nobody answered in time.
+fn touchid(prompt: &Prompt, timeout: std::time::Duration) -> Option<Answer> {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            return Some(Answer::no(format!(
+                "cannot find the laplus executable: {e}"
+            )));
+        }
+    };
+    match child::run(
+        Command::new(exe).arg("touchid").arg(prompt.text(600)),
+        None,
+        timeout,
+    ) {
+        Ok(Some(out)) if out.status.success() => Some(Answer::yes()),
+        Ok(Some(out)) => {
+            let msg = String::from_utf8_lossy(&[out.stdout, out.stderr].concat())
+                .trim()
+                .to_owned();
+            Some(Answer::no(if msg.is_empty() {
+                "denied".into()
+            } else {
+                msg
+            }))
+        }
+        Ok(None) => None,
+        Err(e) => Some(Answer::no(format!("cannot show the Touch ID dialog: {e}"))),
+    }
+}

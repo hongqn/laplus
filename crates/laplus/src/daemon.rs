@@ -1,0 +1,145 @@
+//! The daemon: one long-lived process that 1Password authorizes once. It
+//! accepts shim connections on a unix socket, finds the caller's agent session
+//! from the peer pid, and hands the request to the [`Gate`].
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
+
+use laplus_core::Gate;
+use laplus_core::wire::{Request, Response};
+
+use crate::config::Config;
+use crate::host::{self, SystemHost};
+use crate::macos;
+
+/// Longest request line accepted (an `op inject` template on stdin included).
+const MAX_REQUEST: u64 = 16 << 20;
+
+/// A bound socket, ready to serve.
+#[derive(Debug)]
+pub struct Server {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Server {
+    /// Bind `path`, replacing a stale socket. The directory is made private (0700)
+    /// and the socket owner-only (0600).
+    pub fn bind(path: &Path) -> io::Result<Self> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let listener = UnixListener::bind(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        Ok(Self {
+            listener,
+            path: path.to_owned(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Serve forever, one thread per connection.
+    pub fn run(self, gate: Arc<Gate<SystemHost>>) {
+        for stream in self.listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let gate = Arc::clone(&gate);
+            thread::spawn(move || {
+                let _ = serve_one(stream, &gate);
+            });
+        }
+    }
+}
+
+fn serve_one(stream: UnixStream, gate: &Gate<SystemHost>) -> io::Result<()> {
+    let Some(pid) = macos::peer_pid(&stream) else {
+        return Ok(());
+    }; // peer gone (e.g. `laplus status`)
+    let mut line = String::new();
+    BufReader::new((&stream).take(MAX_REQUEST)).read_line(&mut line)?;
+    if line.is_empty() {
+        return Ok(());
+    }
+    let resp = match serde_json::from_str::<Request>(&line) {
+        Err(e) => Response::error(2, format!("laplus: bad request: {e}")),
+        Ok(req) => match macos::procs::find_session(pid, &gate.host().config().agent_names) {
+            None => Response::error(
+                126,
+                "laplus: caller is not inside an agent session; use op directly",
+            ),
+            Some(session) => catch_unwind(AssertUnwindSafe(|| gate.handle(session, &req)))
+                .unwrap_or_else(|_| {
+                    Response::error(1, "laplus: internal error (see ~/.laplus/laplus.log)")
+                }),
+        },
+    };
+    let mut out = serde_json::to_vec(&resp).map_err(io::Error::other)?;
+    out.push(b'\n');
+    (&stream).write_all(&out)
+}
+
+/// `laplus serve`: run the daemon with Touch ID approval.
+pub fn main(cfg: Config) -> io::Result<()> {
+    macos::become_session_leader();
+    let server = Server::bind(&cfg.socket())?;
+    let keepalive = cfg.keepalive;
+    let approver = host::owner_approver(&cfg);
+    let gate = Arc::new(Gate::new(
+        SystemHost::new(cfg.clone(), approver),
+        cfg.grant_ttl,
+    ));
+    if !keepalive.is_zero() {
+        let gate = Arc::clone(&gate);
+        thread::spawn(move || {
+            loop {
+                thread::sleep(keepalive);
+                let out = gate.keepalive(macos::procs::alive);
+                if out.rc != 0 {
+                    // The daemon lost 1Password's authorization (12 h cap, app locked):
+                    // the next op needs the owner at the Mac.
+                    eprintln!(
+                        "laplus: keepalive op whoami failed (rc {}): {}",
+                        out.rc,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+            }
+        });
+    }
+    eprintln!("laplus: listening on {}", server.path().display());
+    server.run(gate);
+    Ok(())
+}
+
+/// `laplus status`: is the daemon reachable?
+pub fn status(cfg: &Config) -> bool {
+    let sock = cfg.socket();
+    println!(
+        "socket: {} {}",
+        sock.display(),
+        if sock.exists() { "exists" } else { "missing" }
+    );
+    match UnixStream::connect(&sock) {
+        Ok(_) => {
+            println!("daemon: running");
+            true
+        }
+        Err(e) => {
+            println!("daemon: not reachable: {e}");
+            false
+        }
+    }
+}

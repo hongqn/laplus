@@ -1,0 +1,70 @@
+# Architecture
+
+## Bird's-eye view
+
+```
+agent Bash call ── op (laplus binary, via symlink first on PATH) ──unix socket──> laplus serve (launchd)
+                     │ not in an agent session, daemon down,                        │ peer pid (kernel) → process chain
+                     │ LAPLUS_DISABLE or a service account:                         │ → nearest `claude` = the session
+                     └─> real op, unchanged                                         │ Gate: classify, ask, grant, run
+                                                                                    └─> real op
+```
+
+One process (the daemon) holds 1Password's CLI authorization, so 1Password asks once; laplus makes the
+per-session, per-item decisions itself. The shim and the daemon are the same binary.
+
+## Code map
+
+The workspace has a functional core and an imperative shell, as two crates. The crate boundary enforces
+it: the core cannot reach the OS.
+
+### `crates/laplus-core` (decisions, no IO)
+
+- `policy`: `classify(argv) -> Decision` with `Kind` meta / read / inject / write / deny, the item keys
+  touched, and a secret-free label. Unknown or ambiguous means deny.
+- `refs`: `ref_item` (op:// reference → `ItemKey`, refusing `$` and control characters), template
+  scanning and one-pass rendering for `op inject`.
+- `gate`: `Gate<H: Host>` runs a request end to end: classify, check grants, ask through `Host::ask`
+  (one prompt at a time), record grants, run `op` through `Host::run_op`, render templates, audit.
+  `Host` is the only door to the outside world (clock, prompt, process info, files, audit).
+- `wire`: `Request` / `Response`, one JSON object per line, bytes in base64.
+
+### `crates/laplus` (macOS shell)
+
+- `main.rs`: invoked as `op`, it is the shim; otherwise `serve`, `status`, or the internal `touchid`.
+- `shim`: decides between the real op and the daemon; runs `op run` itself (asks the daemon to resolve
+  references, then execs the command with values in its environment).
+- `daemon`: binds the socket (0600 in a 0700 dir), one thread per connection, finds the session from
+  `LOCAL_PEERPID`, calls `Gate::handle`; a keepalive thread prunes dead sessions and runs `op whoami` every 5 min, always, so 1Password's
+  authorization of the daemon does not idle out while the owner is away.
+- `host`: `SystemHost`, the real `Host`. It starts op as `laplus exec-op <op> <args>`, which replaces
+  itself with op while disclaiming responsibility: macOS checks access to 1Password's group container
+  (how op finds the desktop app) against the responsible process, and refuses the ad-hoc signed laplus
+  that launchd started ("no account found"). `owner_approver` asks on the phone (`phone`) when the owner
+  is away (screen locked or idle 2 min), otherwise runs `laplus touchid <text>` as a child with a
+  timeout and falls back to the phone if nobody answers.
+- `phone`: approval through a running psycommux (its `secret` request socket); answering `y` approves.
+- `macos/`: all `unsafe` code. `procs` reads the process tree with `proc_pidinfo` and `KERN_PROCARGS2`
+  (matching the executable path as started, e.g. `~/.local/bin/claude`, not the resolved versioned
+  file); `touchid` calls LocalAuthentication; `mod.rs` has the peer pid, `setsid`, the screen lock and idle
+  checks, and `exec_disclaimed`.
+
+## Invariants
+
+- A session is (pid, start time) of the nearest agent process at or above the caller. Grants are per
+  session and per `ItemKey`, last `LAPLUS_GRANT_TTL`, and die with the session (pruned by the keepalive).
+- Writes are approved every time and never cached.
+- `op run` and `op inject` only resolve references the gate approved; the daemon resolves them itself
+  with `op read`.
+- No secret value is written to a prompt, the audit log or laplus's logs. `field=value` arguments are
+  masked before display.
+- When the daemon is unreachable the shim falls back to the real op, so 1Password's own prompt applies.
+  laplus never makes access easier than op without laplus.
+
+## Testing
+
+- `laplus-core`: unit tests next to the code, and contract tests for the whole flow in
+  `gate/tests.rs` against a fake `Host`. Microseconds; this is where new behaviour is pinned down.
+- `crates/laplus/tests/e2e.rs`: the real daemon in a thread, the built binary as `op`, a fake op
+  script, a fake approver, and sessions under a compiled `fakeagent`. Guards the shell's wiring.
+- Not automated: the real Touch ID dialog and `cargo xtask install`.

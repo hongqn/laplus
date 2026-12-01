@@ -1,0 +1,96 @@
+//! `laplus` binary. Invoked as `op` (through a symlink) it is the shim;
+//! otherwise it takes a subcommand.
+
+use std::env;
+use std::path::Path;
+use std::process::ExitCode;
+
+use laplus::config::Config;
+use laplus::macos::touchid;
+use laplus::{daemon, shim};
+
+const USAGE: &str = "\
+usage: laplus [serve|status|check-phone]
+  serve        run the daemon (default; launchd runs this)
+  status       check that the daemon is reachable
+  check-phone  send a test approval to the phone via psycommux (answer y)
+Invoked as `op` (symlink), laplus is the op shim.";
+
+fn main() -> ExitCode {
+    let mut args = env::args();
+    let argv0 = args.next().unwrap_or_default();
+    let args: Vec<String> = args.collect();
+    let cfg = Config::from_env();
+    if Path::new(&argv0).file_name().is_some_and(|n| n == "op") {
+        return shim::main(&cfg, args);
+    }
+    match args.first().map(String::as_str) {
+        None | Some("serve") => match daemon::main(cfg) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("laplus: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("status") => {
+            if daemon::status(&cfg) {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+        Some("check-phone") => {
+            let prompt = laplus_core::Prompt {
+                action: laplus_core::Action::Read,
+                targets: vec!["op://test/laplus-check-phone".into()],
+                session: "laplus check-phone".into(),
+                cwd: String::new(),
+                reason: "测试手机审批，填 y 即通过（不会读取任何内容）".into(),
+                command: "laplus check-phone".into(),
+                workspace: env::var("CMUX_WORKSPACE_ID").unwrap_or_default(),
+                surface: env::var("CMUX_SURFACE_ID").unwrap_or_default(),
+            };
+            eprintln!(
+                "waiting for the answer on the phone ({})...",
+                cfg.phone_socket.display()
+            );
+            let answer = laplus::phone::ask(&prompt, &cfg.phone_socket, cfg.phone_timeout);
+            if answer.ok {
+                println!("approved on the phone");
+                ExitCode::SUCCESS
+            } else {
+                println!("not approved: {}", answer.why);
+                ExitCode::from(1)
+            }
+        }
+        // Internal: the daemon starts op through this; see `exec_disclaimed`.
+        Some("exec-op") if args.len() > 1 => {
+            let err = laplus::macos::exec_disclaimed(&args[1], &args[2..]);
+            eprintln!("laplus: cannot run {}: {err}", args[1]);
+            ExitCode::from(127)
+        }
+        // Internal: the daemon runs this as a child to show one dialog.
+        Some("touchid") => match touchid::authenticate(&args[1..].join(" ")) {
+            Ok(()) => {
+                println!("approved");
+                ExitCode::SUCCESS
+            }
+            Err(touchid::Failure::Denied(why)) => {
+                println!("denied: {why}");
+                ExitCode::from(1)
+            }
+            Err(touchid::Failure::Unavailable(why)) => {
+                println!("unavailable: {why}");
+                ExitCode::from(3)
+            }
+        },
+        Some("-h" | "--help" | "help") => {
+            println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("laplus: unknown command {other:?}\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}

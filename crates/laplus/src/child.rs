@@ -1,0 +1,97 @@
+//! Run a child process with input, captured output and a time limit.
+
+use std::io::{self, Read, Write};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Run `cmd` to completion, feeding `stdin`. `Ok(None)` if it ran past
+/// `timeout`; it is then killed.
+pub fn run(
+    cmd: &mut Command,
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<Option<Output>> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let input = stdin.unwrap_or_default().to_vec();
+    let mut pipe_in = child.stdin.take();
+    let writer = thread::spawn(move || {
+        if let Some(p) = pipe_in.as_mut() {
+            let _ = p.write_all(&input);
+        }
+    });
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let read_out = thread::spawn(move || drain(out.as_mut()));
+    let read_err = thread::spawn(move || drain(err.as_mut()));
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let _ = writer.join();
+    let stdout = read_out.join().unwrap_or_default();
+    let stderr = read_err.join().unwrap_or_default();
+    Ok(status.map(|status| Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
+fn drain(r: Option<&mut impl Read>) -> Vec<u8> {
+    let mut buf = vec![];
+    if let Some(r) = r {
+        let _ = r.read_to_end(&mut buf);
+    }
+    buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captures_output_and_feeds_stdin() {
+        let out = run(
+            Command::new("/bin/sh").args(["-c", "cat; echo err >&2; exit 3"]),
+            Some(b"in"),
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (
+                out.stdout.as_slice(),
+                out.stderr.as_slice(),
+                out.status.code()
+            ),
+            (&b"in"[..], &b"err\n"[..], Some(3))
+        );
+    }
+
+    #[test]
+    fn kills_on_timeout() {
+        let t = Instant::now();
+        let out = run(
+            Command::new("/bin/sleep").arg("5"),
+            None,
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        assert!(out.is_none());
+        assert!(t.elapsed() < Duration::from_secs(3));
+    }
+}

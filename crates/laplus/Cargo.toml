@@ -1,0 +1,23 @@
+[package]
+name = "laplus"
+version = "0.1.0"
+description = "Per-agent-session, per-item approval gate in front of the 1Password CLI (macOS daemon, op shim, Touch ID)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+laplus-core.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-local-authentication.workspace = true
+block2.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

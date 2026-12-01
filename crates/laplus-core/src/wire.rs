@@ -1,0 +1,153 @@
+//! The protocol between the `op` shim and the daemon: one JSON object per line
+//! each way over a unix socket. Byte strings are base64.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// What the shim asks the daemon to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// The caller's working directory.
+    pub cwd: String,
+    /// `LAPLUS_REASON` of the caller, shown in the prompt.
+    #[serde(default)]
+    pub reason: String,
+    /// The caller's `OP_*` variables; the daemon passes on only a safe subset.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(flatten)]
+    pub call: Call,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Call {
+    /// Run `op <argv>` (after approval, if needed).
+    Op {
+        argv: Vec<String>,
+        /// Standard input for `op inject` without `--in-file`.
+        #[serde(default, with = "b64_opt", skip_serializing_if = "Option::is_none")]
+        stdin: Option<Vec<u8>>,
+    },
+    /// Resolve these references for `op run` in the shim.
+    Resolve {
+        refs: Vec<String>,
+        /// The command line, for the prompt.
+        command: String,
+    },
+}
+
+/// The daemon's answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Response {
+    pub rc: i32,
+    #[serde(default, with = "b64")]
+    pub stdout: Vec<u8>,
+    #[serde(default, with = "b64")]
+    pub stderr: Vec<u8>,
+    /// Resolved values (only for [`Call::Resolve`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, String>,
+}
+
+impl Response {
+    /// A failure with a message on stderr.
+    pub fn error(rc: i32, msg: impl AsRef<str>) -> Self {
+        Self {
+            rc,
+            stderr: format!("{}\n", msg.as_ref()).into_bytes(),
+            ..Self::default()
+        }
+    }
+
+    pub fn ok() -> Self {
+        Self::default()
+    }
+
+    /// The stderr text, lossily decoded (for tests and messages).
+    pub fn stderr_text(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into_owned()
+    }
+}
+
+mod b64 {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&STANDARD.encode(v))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD
+            .decode(String::deserialize(d)?)
+            .map_err(D::Error::custom)
+    }
+}
+
+mod b64_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(b) => super::b64::serialize(b, s),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        #[derive(Deserialize)]
+        struct W(#[serde(with = "super::b64")] Vec<u8>);
+        Ok(Option::<W>::deserialize(d)?.map(|w| w.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_round_trips_with_type_tag() {
+        let req = Request {
+            cwd: "/tmp".into(),
+            reason: "why".into(),
+            env: BTreeMap::new(),
+            call: Call::Op {
+                argv: vec!["inject".into()],
+                stdin: Some(b"x\0".to_vec()),
+            },
+        };
+        let line = serde_json::to_string(&req).unwrap();
+        assert!(line.contains(r#""type":"op""#), "{line}");
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), req);
+    }
+
+    #[test]
+    fn minimal_requests_parse() {
+        let r: Request = serde_json::from_str(
+            r#"{"cwd":"/","type":"resolve","refs":["op://V/I/f"],"command":"op run"}"#,
+        )
+        .unwrap();
+        assert!(matches!(r.call, Call::Resolve { .. }));
+        let r: Request =
+            serde_json::from_str(r#"{"cwd":"/","type":"op","argv":["whoami"]}"#).unwrap();
+        assert_eq!(
+            r.call,
+            Call::Op {
+                argv: vec!["whoami".into()],
+                stdin: None
+            }
+        );
+    }
+
+    #[test]
+    fn response_bytes_are_base64() {
+        let line = serde_json::to_string(&Response::error(1, "no")).unwrap();
+        assert!(line.contains(r#""stderr":"bm8K""#), "{line}");
+        assert_eq!(
+            serde_json::from_str::<Response>(&line)
+                .unwrap()
+                .stderr_text(),
+            "no\n"
+        );
+    }
+}

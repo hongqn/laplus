@@ -4,8 +4,8 @@ An approval gate between coding agents (Claude Code) and the 1Password CLI on
 macOS. Each agent session must be approved **once per 1Password item** it
 reads, and **every time** it writes. At the Mac, approval is a Touch ID prompt
 that names the session, the item, the reason and the command. Away from the
-Mac (screen locked) it will be the phone via psycommux (not built yet; until
-then such requests are refused).
+Mac (screen locked, or idle 2 minutes) it is a request on the phone through
+[psycommux](https://github.com/hongqn/psycommux): answer `y` to approve.
 
 Background and measurements: [docs/background.md](docs/background.md).
 
@@ -27,19 +27,19 @@ itself.
 ## How it works
 
 ```
-agent Bash call ── op (shim, first on PATH) ──unix socket──> laplus (launchd)
-                     │ not in an agent session,               │ peer pid → process chain
-                     │ laplus down, or service account:          │ → nearest `claude` ancestor
-                     └─> /opt/homebrew/bin/op unchanged       │   = the session (pid + start time)
-                                                              │ classify the command
-                                                              │ ask (Touch ID) if needed
-                                                              └─> /opt/homebrew/bin/op
+agent Bash call ── op (laplus via symlink) ──unix socket──> laplus serve (launchd)
+                     │ not in an agent session,              │ peer pid → process chain
+                     │ laplus down, or service account:      │ → nearest `claude` ancestor
+                     └─> /opt/homebrew/bin/op unchanged      │   = the session (pid + start time)
+                                                             │ classify the command
+                                                             │ ask (Touch ID) if needed
+                                                             └─> /opt/homebrew/bin/op
 ```
 
 | Command | Approval |
 |---|---|
 | `op read`, `op item get`, `op document get` | once per (session, item); other fields of the same item are covered |
-| `op run` (handled in the shim), `op inject` (handled in laplus) | one prompt listing the items not yet approved; laplus resolves only those references itself |
+| `op run` (handled in the shim), `op inject` (handled in the daemon) | one prompt listing the items not yet approved; laplus resolves only those references itself |
 | `op item/document create, edit, delete, move, share` | every time, never cached; `field=value` values are masked in the prompt |
 | `op vault list`, `op item list`, `op whoami`, `--help` | none (names only), logged |
 | anything else (`signin`, `account add`, `user`, `service-account`, references with `$VAR`, `op item get -`) | refused |
@@ -55,6 +55,23 @@ agent Bash call ── op (shim, first on PATH) ──unix socket──> laplus 
 - laplus runs `op whoami` every 8 min while grants are live, so the app
   authorization does not idle out (10 min).
 
+## Away from the Mac
+
+What has to hold for agents to use 1Password while you are out:
+
+- **1Password stays unlocked.** A locked 1Password can only be unlocked at the Mac; every `op` then
+  waits and fails after `LAPLUS_OP_TIMEOUT` (60 s). Settings → Security: turn off "Lock when device
+  locks or sleeps" and set a long idle lock. Unlock it before you leave.
+- **laplus stays authorized.** It runs `op whoami` every 5 minutes so 1Password's CLI authorization
+  (10 minutes idle) does not lapse. Its 12-hour cap still applies: authorize (one `op` call at the
+  Mac) shortly before leaving.
+- **psycommux runs** and the phone is subscribed. Check with `laplus check-phone` (answer `y`).
+  Approve within `LAPLUS_PHONE_TIMEOUT` (100 s, under an agent's 2-minute Bash timeout).
+- **Agents reach the shim.** `cargo xtask install` also points `/opt/homebrew/bin/op` at laplus, so
+  sessions started before the PATH change go through it too. `brew upgrade 1password-cli` undoes
+  that link (op then works without laplus); re-run install.
+- The Mac does not sleep (power adapter, `sleep 0`, lid open).
+
 ## Limits
 
 - Once a session is approved for an item, anything that session runs can read
@@ -69,24 +86,30 @@ agent Bash call ── op (shim, first on PATH) ──unix socket──> laplus 
 
 ## Install
 
+Needs Rust (1.88+) and the Xcode command line tools.
+
 ```sh
-./install.sh                 # tests, uv tool install, Touch ID helper, op shim, launch agent
+cargo xtask install          # verify, build, install binary + op shim, (re)load the launch agent
 echo 'export PATH="$HOME/.local/laplus/bin:$PATH"' >> ~/.zshrc
 ```
 
+- One binary, `~/.local/laplus/bin/laplus`; `op` next to it is a symlink to it.
 - Logs: `~/.laplus/laplus.log`; status: `laplus status`.
 - Drop all grants: `launchctl kickstart -k gui/$(id -u)/local.laplus`.
 - Bypass for one command: `LAPLUS_DISABLE=1 op ...`.
-- Uninstall: `launchctl bootout gui/$(id -u)/local.laplus; rm ~/Library/LaunchAgents/local.laplus.plist; rm -r ~/.local/laplus; uv tool uninstall laplus`, and remove the PATH line.
+- Uninstall: `launchctl bootout gui/$(id -u)/local.laplus; rm ~/Library/LaunchAgents/local.laplus.plist; rm -r ~/.local/laplus`, and remove the PATH line.
+- Upgrading from the Python version: `cargo xtask install` replaces the shim and the launch agent; then `uv tool uninstall laplus`.
 
 ## Develop
 
-`uv run pytest` — policy unit tests, and end-to-end tests with the real daemon
-and shim, a fake `op` and a fake approver (fake agent sessions are a tiny C
-program named `fakeagent`).
+`cargo xtask verify`: format check, clippy, and tests. The decision logic
+(`crates/laplus-core`) is pure and tested against a fake host; end-to-end
+tests run the real daemon and shim with a fake `op` and a fake approver.
+Layout and invariants: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); working
+rules for coding agents: [AGENTS.md](AGENTS.md).
 
 ## Next
 
-- Phone approval when the screen is locked: a `psycommux approve` subcommand
-  (approve/deny only), called by `TouchIDApprover` instead of refusing.
+- Approve/deny buttons on the phone instead of typing `y` (needs a psycommux change).
+- Do not run an approved write when the agent's call has already given up.
 - Check that the `op whoami` keepalive really keeps the app authorization alive.

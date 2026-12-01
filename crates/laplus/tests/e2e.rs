@@ -1,0 +1,293 @@
+//! End to end: the real daemon (in a thread), real shim processes (the built
+//! `laplus` binary symlinked as `op`), a fake `op` script and a fake approver.
+//! Fake agent sessions run under a tiny C program named `fakeagent`, built with
+//! `cc` (a copied /bin/sh is killed by code signing).
+#![allow(clippy::unwrap_used)] // tests panic on setup failure by design
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use std::{fs, thread};
+
+use laplus::config::Config;
+use laplus::daemon::Server;
+use laplus::host::SystemHost;
+use laplus_core::{Answer, Gate, Prompt};
+
+const FAKE_OP: &str = r#"#!/bin/sh
+case "$1" in
+  read) for a; do last="$a"; done; printf 'VALUE[%s]' "$last" ;;
+  vault) echo "VAULTS" ;;
+  *) echo "OP $*" ;;
+esac
+"#;
+
+const FAKE_AGENT_C: &str = "#include <stdlib.h>\n#include <sys/wait.h>\n\
+int main(int c, char **v) { int s = system(v[2]); return WEXITSTATUS(s); }\n";
+
+struct Env {
+    dir: PathBuf,
+    cfg: Config,
+    asked: Arc<Mutex<Vec<Prompt>>>,
+    approve: Arc<AtomicBool>,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A fresh directory with a fake `op`, the shim, a fake agent, and a running daemon.
+fn setup(start_daemon: bool) -> Env {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    // AF_UNIX paths are short: stay under /tmp.
+    let dir = PathBuf::from(format!(
+        "/tmp/lpl-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    write_exe(&dir.join("real-op"), FAKE_OP);
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_laplus"), dir.join("bin/op")).unwrap();
+    std::os::unix::fs::symlink(fake_agent(), dir.join("fakeagent")).unwrap();
+
+    let cfg = Config {
+        real_op: dir.join("real-op"),
+        launcher: env!("CARGO_BIN_EXE_laplus").into(),
+        state_dir: dir.join("state"),
+        agent_names: vec!["fakeagent".into()],
+        grant_ttl: Duration::from_secs(3600),
+        keepalive: Duration::ZERO,
+        op_timeout: Duration::from_secs(30),
+        touchid_timeout: Duration::from_secs(5),
+        phone_socket: dir.join("no-psycommux.sock"),
+        phone_timeout: Duration::from_secs(5),
+    };
+    let asked = Arc::new(Mutex::new(vec![]));
+    let approve = Arc::new(AtomicBool::new(true));
+    if start_daemon {
+        let (a, ok) = (Arc::clone(&asked), Arc::clone(&approve));
+        let approver = Box::new(move |p: &Prompt| {
+            a.lock().unwrap().push(p.clone());
+            if ok.load(Ordering::SeqCst) {
+                Answer::yes()
+            } else {
+                Answer::no("denied by test")
+            }
+        });
+        let server = Server::bind(&cfg.socket()).unwrap();
+        let gate = Arc::new(Gate::new(
+            SystemHost::new(cfg.clone(), approver),
+            cfg.grant_ttl,
+        ));
+        thread::spawn(move || server.run(gate));
+    }
+    Env {
+        dir,
+        cfg,
+        asked,
+        approve,
+    }
+}
+
+/// The `fakeagent` binary, compiled once per test run. Sessions run it through
+/// a symlink named `fakeagent`, which is the executable path the kernel records.
+fn fake_agent() -> &'static Path {
+    static AGENT: OnceLock<PathBuf> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fakeagent");
+        fs::create_dir_all(&dir).unwrap();
+        let (src, tmp, exe) = (
+            dir.join("fa.c"),
+            dir.join(format!("fa.{}", std::process::id())),
+            dir.join("fakeagent"),
+        );
+        fs::write(&src, FAKE_AGENT_C).unwrap();
+        let cc = Command::new("cc")
+            .arg("-o")
+            .arg(&tmp)
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(cc.success(), "cc failed");
+        fs::rename(&tmp, &exe).unwrap();
+        exe
+    })
+}
+
+fn write_exe(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+impl Env {
+    fn cmd(&self, program: &Path) -> Command {
+        let mut c = Command::new(program);
+        let path = format!(
+            "{}:{}",
+            self.dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        c.current_dir(&self.dir)
+            .env("PATH", path)
+            .env("LAPLUS_STATE_DIR", &self.cfg.state_dir)
+            .env("LAPLUS_REAL_OP", &self.cfg.real_op)
+            .env("LAPLUS_AGENT_NAMES", "fakeagent")
+            .env_remove("OP_SERVICE_ACCOUNT_TOKEN")
+            .env_remove("LAPLUS_DISABLE")
+            .env_remove("LAPLUS_REASON");
+        c
+    }
+
+    /// Run a shell script inside one fake agent session; `op` is the shim.
+    fn session(&self, script: &str) -> Output {
+        self.session_with(script, &[])
+    }
+
+    fn session_with(&self, script: &str, vars: &[(&str, &str)]) -> Output {
+        let mut c = self.cmd(&self.dir.join("fakeagent"));
+        c.args(["-c", script]).envs(vars.iter().copied());
+        c.output().unwrap()
+    }
+
+    fn asked(&self) -> Vec<Prompt> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn same_session_same_item_asks_once() {
+    let e = setup(true);
+    let r =
+        e.session("op read op://V/I/a; echo; op read op://V/I/b; echo; op item get I --vault V");
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert!(stdout(&r).contains("VALUE[op://V/I/a]") && stdout(&r).contains("VALUE[op://V/I/b]"));
+    assert_eq!(e.asked().len(), 1);
+    let session = &e.asked()[0].session;
+    assert!(
+        session.starts_with(&format!(
+            "{} · ",
+            e.dir.file_name().unwrap().to_string_lossy()
+        )),
+        "{session}"
+    );
+}
+
+#[test]
+fn other_session_asks_again() {
+    let e = setup(true);
+    e.session("op read op://V/I/a");
+    e.session("op read op://V/I/a");
+    assert_eq!(e.asked().len(), 2);
+}
+
+#[test]
+fn denied_read_fails_and_meta_needs_no_approval() {
+    let e = setup(true);
+    e.approve.store(false, Ordering::SeqCst);
+    let r = e.session("op read op://V/I/a");
+    assert_eq!(r.status.code(), Some(1));
+    assert!(stderr(&r).contains("denied by test") && !stdout(&r).contains("VALUE"));
+    let r = e.session("op vault list");
+    assert_eq!(stdout(&r), "VAULTS\n");
+    assert_eq!(e.asked().len(), 1);
+}
+
+#[test]
+fn run_resolves_through_daemon() {
+    let e = setup(true);
+    let r = e.session_with(
+        r#"op run -- sh -c 'printf "%s" "$TOKEN"'"#,
+        &[("TOKEN", "op://V/I/t"), ("LAPLUS_REASON", "deploy")],
+    );
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "VALUE[op://V/I/t]");
+    assert_eq!(e.asked().len(), 1);
+    assert_eq!(e.asked()[0].reason, "deploy");
+}
+
+#[test]
+fn run_with_env_file() {
+    let e = setup(true);
+    fs::write(e.dir.join("app.env"), "export K=\"op://V/I/k\"\n").unwrap();
+    let r = e.session(r#"op run --env-file app.env -- sh -c 'printf "%s" "$K"'"#);
+    assert_eq!(stdout(&r), "VALUE[op://V/I/k]", "{}", stderr(&r));
+}
+
+#[test]
+fn inject_resolves_template_refs_and_writes_private_file() {
+    let e = setup(true);
+    fs::write(e.dir.join("tpl"), "A={{ op://V/I/a }}\nB=op://V/J/b\n").unwrap();
+    let r = e.session("op inject -i tpl");
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "A=VALUE[op://V/I/a]\nB=VALUE[op://V/J/b]\n");
+    assert_eq!(e.asked()[0].targets, vec!["op://V/I/a", "op://V/J/b"]);
+
+    let r = e.session("echo 'X={{ op://V/I/a }}' | op inject -o out.env");
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(
+        fs::read_to_string(e.dir.join("out.env")).unwrap(),
+        "X=VALUE[op://V/I/a]\n"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(e.dir.join("out.env"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(e.asked().len(), 2, "a new session asks again");
+}
+
+#[test]
+fn requests_are_audited_without_values() {
+    let e = setup(true);
+    e.session("op read op://V/I/a; op item edit I password=hunter2");
+    let log = fs::read_to_string(e.cfg.audit_log()).unwrap();
+    assert_eq!(log.lines().count(), 2, "{log}");
+    assert!(!log.contains("VALUE[") && !log.contains("hunter2"), "{log}");
+}
+
+#[test]
+fn outside_agent_session_uses_real_op() {
+    let e = setup(true);
+    let r = e
+        .cmd(&e.dir.join("bin/op"))
+        .args(["read", "op://V/I/a"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&r), "VALUE[op://V/I/a]");
+    assert!(e.asked().is_empty());
+}
+
+#[test]
+fn daemon_down_falls_back_to_real_op() {
+    let e = setup(false);
+    fs::create_dir_all(&e.cfg.state_dir).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(e.cfg.socket()).unwrap()); // stale socket, nobody listening
+    let r = e.session("op read op://V/I/a");
+    assert_eq!(stdout(&r), "VALUE[op://V/I/a]", "{}", stderr(&r));
+    assert!(stderr(&r).contains("daemon not running"));
+}
+
+#[test]
+fn disable_switch_bypasses_laplus() {
+    let e = setup(true);
+    let r = e.session_with("op read op://V/I/a", &[("LAPLUS_DISABLE", "1")]);
+    assert_eq!(stdout(&r), "VALUE[op://V/I/a]");
+    assert!(e.asked().is_empty());
+}

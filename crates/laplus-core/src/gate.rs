@@ -1,0 +1,578 @@
+//! [`Gate`]: the whole request flow, from a decoded [`Request`] and the caller's
+//! [`Session`] to a [`Response`]. All effects go through [`Host`].
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::policy::{self, ItemKey, Kind};
+use crate::refs;
+use crate::wire::{Call, Request, Response};
+
+/// An agent session: the nearest agent process above the caller, identified by
+/// pid and start time so a reused pid is a different session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Session {
+    pub pid: u32,
+    /// Process start time, microseconds since the Unix epoch.
+    pub start_us: u64,
+}
+
+impl fmt::Display for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.pid, self.start_us)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Read,
+    Write,
+}
+
+/// What the owner is asked to approve. Contains no secret values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub action: Action,
+    /// Human-readable items or command.
+    pub targets: Vec<String>,
+    /// Short session label from [`Host::describe`].
+    pub session: String,
+    pub cwd: String,
+    pub reason: String,
+    /// The command line, with `field=value` values masked.
+    pub command: String,
+    /// The caller's cmux workspace and surface (`CMUX_WORKSPACE_ID`,
+    /// `CMUX_SURFACE_ID`), empty when unknown. Lets a phone notification point
+    /// at the agent that asks.
+    pub workspace: String,
+    pub surface: String,
+}
+
+impl Prompt {
+    /// A one-line summary for a phone notification, at most `limit` characters.
+    /// Items are cut first; the session, reason and how to answer always fit.
+    pub fn brief(&self, limit: usize) -> String {
+        let verb = match self.action {
+            Action::Read => "读取",
+            Action::Write => "修改",
+        };
+        let head = format!("laplus：Claude 要{verb} 1Password ");
+        let mut tail = format!("｜会话 {}", self.session);
+        if !self.reason.is_empty() {
+            tail.push_str(&format!("｜理由 {}", self.reason));
+        }
+        tail.push_str("｜填 y 批准");
+        let room = limit.saturating_sub(head.chars().count() + tail.chars().count());
+        let items = self.targets.join("、");
+        let items: String = if items.chars().count() <= room {
+            items
+        } else {
+            let mut cut: String = items.chars().take(room.saturating_sub(1)).collect();
+            cut.push('…');
+            cut
+        };
+        let text = format!("{head}{items}{tail}");
+        text.chars().take(limit).collect()
+    }
+
+    /// The text shown in the approval dialog, cut to `limit` characters.
+    pub fn text(&self, limit: usize) -> String {
+        let verb = match self.action {
+            Action::Read => "读取",
+            Action::Write => "修改",
+        };
+        let mut lines = vec![format!("让 Claude 会话{verb} 1Password：")];
+        lines.extend(self.targets.iter().map(|t| format!("• {t}")));
+        lines.push(format!("会话：{}", self.session));
+        if !self.reason.is_empty() {
+            lines.push(format!("理由：{}", self.reason));
+        }
+        lines.push(format!("命令：{}", self.command));
+        let text = lines.join("\n");
+        if text.chars().count() <= limit {
+            return text;
+        }
+        let mut cut: String = text.chars().take(limit.saturating_sub(1)).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+/// The owner's answer to a [`Prompt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub ok: bool,
+    /// Why not (shown to the agent on denial).
+    pub why: String,
+}
+
+impl Answer {
+    pub fn yes() -> Self {
+        Self {
+            ok: true,
+            why: String::new(),
+        }
+    }
+    pub fn no(why: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            why: why.into(),
+        }
+    }
+}
+
+/// Result of running the real `op`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpOutput {
+    pub rc: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// One line of the audit log. Never holds secret values.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct AuditEntry {
+    pub ts: f64,
+    pub session: String,
+    pub cwd: String,
+    /// `op` or `resolve`.
+    #[serde(rename = "type")]
+    pub call: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    pub items: Vec<[String; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved: Option<bool>,
+    pub rc: i32,
+}
+
+/// Everything the gate needs from the outside world.
+///
+/// The daemon implements it for real; tests use a fake. Implementations must
+/// be safe to call from several request threads at once.
+pub trait Host: Send + Sync {
+    /// Seconds since the Unix epoch.
+    fn now(&self) -> f64;
+    /// Ask the owner. Blocks until answered. The gate never asks twice at once.
+    fn ask(&self, prompt: &Prompt) -> Answer;
+    /// Short label for a session in prompts, e.g. `laplus · 42e457c0`.
+    fn describe(&self, session: &Session) -> String;
+    /// Run the real `op` with `argv`. `caller_env` holds the caller's `OP_*`
+    /// variables; the host decides which to pass on.
+    fn run_op(
+        &self,
+        argv: &[String],
+        cwd: &str,
+        stdin: Option<&[u8]>,
+        caller_env: &BTreeMap<String, String>,
+    ) -> OpOutput;
+    fn read_file(&self, path: &Path) -> io::Result<String>;
+    /// Write a file with `mode`. Fails with [`io::ErrorKind::AlreadyExists`]
+    /// if it exists and `overwrite` is false.
+    fn write_file(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        mode: u32,
+        overwrite: bool,
+    ) -> io::Result<()>;
+    /// Append to the audit log. Must not fail the request.
+    fn audit(&self, entry: &AuditEntry);
+}
+
+/// Request context shared by the steps of one request.
+struct Ctx<'a> {
+    session: Session,
+    cwd: &'a str,
+    reason: &'a str,
+    env: &'a BTreeMap<String, String>,
+}
+
+/// Holds the grants and runs every request. Share it between threads by reference.
+#[derive(Debug)]
+pub struct Gate<H> {
+    host: H,
+    grant_ttl: f64,
+    grants: Mutex<HashMap<Session, HashMap<ItemKey, f64>>>,
+    /// Serializes prompts: one dialog at a time, and a second request for the
+    /// same item waits for the first answer instead of prompting again.
+    asking: Mutex<()>,
+    last_op: Mutex<f64>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<H: Host> Gate<H> {
+    pub fn new(host: H, grant_ttl: Duration) -> Self {
+        Self {
+            host,
+            grant_ttl: grant_ttl.as_secs_f64(),
+            grants: Mutex::default(),
+            asking: Mutex::default(),
+            last_op: Mutex::new(0.0),
+        }
+    }
+
+    pub fn host(&self) -> &H {
+        &self.host
+    }
+
+    /// Handle one request from `session`. Always answers, and always audits.
+    pub fn handle(&self, session: Session, req: &Request) -> Response {
+        let ctx = Ctx {
+            session,
+            cwd: &req.cwd,
+            reason: &req.reason,
+            env: &req.env,
+        };
+        let mut entry = AuditEntry {
+            ts: self.host.now(),
+            session: session.to_string(),
+            cwd: req.cwd.clone(),
+            ..AuditEntry::default()
+        };
+        let resp = match &req.call {
+            Call::Resolve { refs, command } => {
+                entry.call = "resolve";
+                entry.kind = Some("resolve");
+                entry.command = Some(truncate(command, 300));
+                self.resolve(&ctx, refs, command, &mut entry)
+            }
+            Call::Op { argv, stdin } => {
+                entry.call = "op";
+                self.op(&ctx, argv, stdin.as_deref(), &mut entry)
+            }
+        };
+        entry.rc = resp.rc;
+        self.host.audit(&entry);
+        resp
+    }
+
+    /// Drop the grants of sessions that are gone.
+    pub fn prune(&self, alive: impl Fn(&Session) -> bool) {
+        lock(&self.grants).retain(|s, _| alive(s));
+    }
+
+    /// Keep 1Password's app authorization of the daemon from idling out (it
+    /// lapses after 10 minutes without use): prune dead sessions, then run
+    /// `op whoami`. Runs whether or not grants exist, so an agent asking hours
+    /// later, while the owner is away, does not hit 1Password's own dialog on
+    /// the Mac. 1Password's 12-hour cap and app locking still apply.
+    pub fn keepalive(&self, alive: impl Fn(&Session) -> bool) -> OpOutput {
+        self.prune(alive);
+        self.host
+            .run_op(&["whoami".into()], "/", None, &BTreeMap::new())
+    }
+
+    fn resolve(
+        &self,
+        ctx: &Ctx<'_>,
+        references: &[String],
+        command: &str,
+        entry: &mut AuditEntry,
+    ) -> Response {
+        let keys = match keys_of(references) {
+            Ok(keys) => keys,
+            Err(bad) => {
+                return Response::error(1, format!("laplus: not plain op:// references: {bad:?}"));
+            }
+        };
+        entry.items = audit_items(&keys);
+        if let Err(why) = self.approve(
+            ctx,
+            Action::Read,
+            &keys,
+            references.to_vec(),
+            command,
+            entry,
+        ) {
+            return Response::error(1, format!("laplus: denied: {why}"));
+        }
+        match self.read_refs(ctx, references) {
+            Ok(values) => Response {
+                values,
+                ..Response::ok()
+            },
+            Err(e) => Response::error(1, e),
+        }
+    }
+
+    fn op(
+        &self,
+        ctx: &Ctx<'_>,
+        argv: &[String],
+        stdin: Option<&[u8]>,
+        entry: &mut AuditEntry,
+    ) -> Response {
+        let d = policy::classify(argv);
+        let command = format!("op {}", policy::mask_assignments(argv).join(" "));
+        entry.kind = Some(kind_name(d.kind));
+        entry.items = audit_items(&d.items);
+        entry.command = Some(if d.kind == Kind::Write {
+            d.label.clone()
+        } else {
+            truncate(&command, 300)
+        });
+
+        match d.kind {
+            Kind::Deny => Response::error(1, format!("laplus: refused: {}", d.why)),
+            Kind::Meta => self.run_op(ctx, argv, stdin).into(),
+            Kind::Inject => self.inject(ctx, &d.inject, stdin, &command, entry),
+            Kind::Read | Kind::Write => {
+                let action = if d.kind == Kind::Read {
+                    Action::Read
+                } else {
+                    Action::Write
+                };
+                let targets = if d.label.is_empty() {
+                    d.items.iter().map(ToString::to_string).collect()
+                } else {
+                    vec![d.label.clone()]
+                };
+                match self.approve(ctx, action, &d.items, targets, &command, entry) {
+                    Ok(()) => self.run_op(ctx, argv, stdin).into(),
+                    Err(why) => Response::error(1, format!("laplus: denied: {why}")),
+                }
+            }
+        }
+    }
+
+    /// `op inject`, done here: only the approved references are ever resolved.
+    fn inject(
+        &self,
+        ctx: &Ctx<'_>,
+        args: &policy::InjectArgs,
+        stdin: Option<&[u8]>,
+        command: &str,
+        entry: &mut AuditEntry,
+    ) -> Response {
+        let text = match &args.in_file {
+            Some(f) => match self.host.read_file(&self.path(ctx, f)) {
+                Ok(t) => t,
+                Err(e) => return Response::error(1, format!("laplus: cannot read template: {e}")),
+            },
+            None => match String::from_utf8(stdin.unwrap_or_default().to_vec()) {
+                Ok(t) => t,
+                Err(_) => return Response::error(1, "laplus: template on stdin is not UTF-8"),
+            },
+        };
+        let mode = match args.file_mode.as_deref().map(|m| u32::from_str_radix(m, 8)) {
+            None => 0o600,
+            Some(Ok(m)) if m <= 0o777 => m,
+            Some(_) => return Response::error(1, "laplus: --file-mode must be octal, e.g. 0600"),
+        };
+        let references = refs::template_refs(&text);
+        let keys = match keys_of(&references) {
+            Ok(keys) => keys,
+            Err(bad) => {
+                return Response::error(
+                    1,
+                    format!("laplus: template has references laplus will not resolve: {bad:?}"),
+                );
+            }
+        };
+        entry.items = audit_items(&keys);
+        if !references.is_empty()
+            && let Err(why) =
+                self.approve(ctx, Action::Read, &keys, references.clone(), command, entry)
+        {
+            return Response::error(1, format!("laplus: denied: {why}"));
+        }
+        let values = match self.read_refs(ctx, &references) {
+            Ok(v) => v,
+            Err(e) => return Response::error(1, e),
+        };
+        let rendered = refs::render_template(&text, &values);
+        let Some(out) = &args.out_file else {
+            return Response {
+                stdout: rendered.into_bytes(),
+                ..Response::ok()
+            };
+        };
+        let out = self.path(ctx, out);
+        match self
+            .host
+            .write_file(&out, rendered.as_bytes(), mode, args.force)
+        {
+            Ok(()) => Response::ok(),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Response::error(1, format!("laplus: {} exists (use --force)", out.display()))
+            }
+            Err(e) => Response::error(1, format!("laplus: cannot write {}: {e}", out.display())),
+        }
+    }
+
+    /// Ask unless already granted. Reads are cached per (session, item); writes
+    /// always ask and are never cached.
+    fn approve(
+        &self,
+        ctx: &Ctx<'_>,
+        action: Action,
+        items: &[ItemKey],
+        targets: Vec<String>,
+        command: &str,
+        entry: &mut AuditEntry,
+    ) -> Result<(), String> {
+        let _one_at_a_time = lock(&self.asking);
+        let (targets, to_grant) = match action {
+            Action::Write => (targets, vec![]),
+            Action::Read => {
+                let missing = self.missing(ctx.session, items);
+                if missing.is_empty() {
+                    entry.approved = Some(true);
+                    return Ok(());
+                }
+                let targets = if targets.len() == items.len() {
+                    items
+                        .iter()
+                        .zip(targets)
+                        .filter(|(k, _)| missing.contains(k))
+                        .map(|(_, t)| t)
+                        .collect()
+                } else {
+                    missing.iter().map(ToString::to_string).collect()
+                };
+                (targets, missing)
+            }
+        };
+        let prompt = Prompt {
+            action,
+            targets,
+            session: self.host.describe(&ctx.session),
+            cwd: ctx.cwd.to_owned(),
+            reason: ctx.reason.to_owned(),
+            command: command.to_owned(),
+            workspace: ctx
+                .env
+                .get("CMUX_WORKSPACE_ID")
+                .cloned()
+                .unwrap_or_default(),
+            surface: ctx.env.get("CMUX_SURFACE_ID").cloned().unwrap_or_default(),
+        };
+        let answer = self.host.ask(&prompt);
+        entry.approved = Some(answer.ok);
+        if !answer.ok {
+            return Err(answer.why);
+        }
+        if !to_grant.is_empty() {
+            let now = self.host.now();
+            let mut grants = lock(&self.grants);
+            let mine = grants.entry(ctx.session).or_default();
+            for k in to_grant {
+                mine.insert(k, now);
+            }
+        }
+        Ok(())
+    }
+
+    /// `items` (deduplicated, in order) that `session` holds no live grant for.
+    fn missing(&self, session: Session, items: &[ItemKey]) -> Vec<ItemKey> {
+        let now = self.host.now();
+        let grants = lock(&self.grants);
+        let held = grants.get(&session);
+        let mut out: Vec<ItemKey> = vec![];
+        for k in items {
+            let live = held
+                .and_then(|h| h.get(k))
+                .is_some_and(|t| now - t < self.grant_ttl);
+            if !live && !out.contains(k) {
+                out.push(k.clone());
+            }
+        }
+        out
+    }
+
+    fn run_op(&self, ctx: &Ctx<'_>, argv: &[String], stdin: Option<&[u8]>) -> OpOutput {
+        *lock(&self.last_op) = self.host.now();
+        self.host.run_op(argv, ctx.cwd, stdin, ctx.env)
+    }
+
+    fn read_refs(
+        &self,
+        ctx: &Ctx<'_>,
+        references: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut values = BTreeMap::new();
+        for r in references {
+            let out = self.run_op(
+                ctx,
+                &["read".into(), "--no-newline".into(), r.clone()],
+                None,
+            );
+            if out.rc != 0 {
+                return Err(format!(
+                    "op read {r} failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ));
+            }
+            let value = String::from_utf8(out.stdout)
+                .map_err(|_| format!("op read {r} returned a non-UTF-8 value"))?;
+            values.insert(r.clone(), value);
+        }
+        Ok(values)
+    }
+
+    fn path(&self, ctx: &Ctx<'_>, file: &str) -> PathBuf {
+        Path::new(ctx.cwd).join(file)
+    }
+}
+
+impl From<OpOutput> for Response {
+    fn from(o: OpOutput) -> Self {
+        Self {
+            rc: o.rc,
+            stdout: o.stdout,
+            stderr: o.stderr,
+            ..Self::default()
+        }
+    }
+}
+
+/// Item keys of references, or the references that are not acceptable.
+fn keys_of(references: &[String]) -> Result<Vec<ItemKey>, Vec<String>> {
+    let keys: Vec<Option<ItemKey>> = references.iter().map(|r| refs::ref_item(r)).collect();
+    if keys.iter().all(Option::is_some) {
+        Ok(keys.into_iter().flatten().collect())
+    } else {
+        Err(references
+            .iter()
+            .zip(&keys)
+            .filter(|(_, k)| k.is_none())
+            .map(|(r, _)| r.clone())
+            .collect())
+    }
+}
+
+fn audit_items(keys: &[ItemKey]) -> Vec<[String; 2]> {
+    keys.iter()
+        .map(|k| [k.vault.clone(), k.item.clone()])
+        .collect()
+}
+
+fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Meta => "meta",
+        Kind::Read => "read",
+        Kind::Inject => "inject",
+        Kind::Write => "write",
+        Kind::Deny => "deny",
+    }
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,501 @@
+//! Contract tests for [`Gate`] against a fake [`Host`].
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use super::*;
+use crate::wire::{Call, Request, Response};
+
+const TTL: Duration = Duration::from_secs(3600);
+const S1: Session = Session {
+    pid: 100,
+    start_us: 1,
+};
+const S2: Session = Session {
+    pid: 200,
+    start_us: 2,
+};
+
+/// Fake `op`: `read` prints `VALUE[<ref>]` (fails for refs containing "fail"),
+/// `vault ...` prints `VAULTS`, anything else `OP <args>`.
+struct Fake {
+    now: Mutex<f64>,
+    answer: Mutex<Answer>,
+    asked: Mutex<Vec<Prompt>>,
+    ops: Mutex<Vec<Vec<String>>>,
+    files: Mutex<BTreeMap<PathBuf, (Vec<u8>, u32)>>,
+    audit: Mutex<Vec<AuditEntry>>,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            now: Mutex::new(1000.0),
+            answer: Mutex::new(Answer::yes()),
+            asked: Mutex::default(),
+            ops: Mutex::default(),
+            files: Mutex::default(),
+            audit: Mutex::default(),
+        }
+    }
+}
+
+impl Host for Fake {
+    fn now(&self) -> f64 {
+        *self.now.lock().unwrap()
+    }
+    fn ask(&self, prompt: &Prompt) -> Answer {
+        self.asked.lock().unwrap().push(prompt.clone());
+        self.answer.lock().unwrap().clone()
+    }
+    fn describe(&self, s: &Session) -> String {
+        format!("proj · {}", s.pid)
+    }
+    fn run_op(
+        &self,
+        argv: &[String],
+        _cwd: &str,
+        _stdin: Option<&[u8]>,
+        _env: &BTreeMap<String, String>,
+    ) -> OpOutput {
+        self.ops.lock().unwrap().push(argv.to_vec());
+        let last = argv.last().cloned().unwrap_or_default();
+        match argv.first().map(String::as_str) {
+            Some("read") if last.contains("fail") => OpOutput {
+                rc: 1,
+                stderr: b"boom".to_vec(),
+                ..OpOutput::default()
+            },
+            Some("read") => OpOutput {
+                stdout: format!("VALUE[{last}]").into_bytes(),
+                ..OpOutput::default()
+            },
+            Some("vault") => OpOutput {
+                stdout: b"VAULTS\n".to_vec(),
+                ..OpOutput::default()
+            },
+            _ => OpOutput {
+                stdout: format!("OP {}\n", argv.join(" ")).into_bytes(),
+                ..OpOutput::default()
+            },
+        }
+    }
+    fn read_file(&self, path: &Path) -> io::Result<String> {
+        let files = self.files.lock().unwrap();
+        let (b, _) = files
+            .get(path)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        Ok(String::from_utf8(b.clone()).unwrap())
+    }
+    fn write_file(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        mode: u32,
+        overwrite: bool,
+    ) -> io::Result<()> {
+        let mut files = self.files.lock().unwrap();
+        if files.contains_key(path) && !overwrite {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        files.insert(path.to_owned(), (contents.to_vec(), mode));
+        Ok(())
+    }
+    fn audit(&self, entry: &AuditEntry) {
+        self.audit.lock().unwrap().push(entry.clone());
+    }
+}
+
+fn gate() -> Gate<Fake> {
+    Gate::new(Fake::new(), TTL)
+}
+
+fn req(call: Call) -> Request {
+    Request {
+        cwd: "/w".into(),
+        reason: String::new(),
+        env: BTreeMap::new(),
+        call,
+    }
+}
+
+fn op(g: &Gate<Fake>, s: Session, argv: &[&str]) -> Response {
+    op_in(g, s, argv, None)
+}
+
+fn op_in(g: &Gate<Fake>, s: Session, argv: &[&str], stdin: Option<&str>) -> Response {
+    let argv = argv.iter().map(|a| (*a).to_owned()).collect();
+    g.handle(
+        s,
+        &req(Call::Op {
+            argv,
+            stdin: stdin.map(|t| t.as_bytes().to_vec()),
+        }),
+    )
+}
+
+fn resolve(g: &Gate<Fake>, s: Session, refs: &[&str]) -> Response {
+    let refs = refs.iter().map(|a| (*a).to_owned()).collect();
+    g.handle(
+        s,
+        &req(Call::Resolve {
+            refs,
+            command: "op run -- deploy".into(),
+        }),
+    )
+}
+
+fn asked(g: &Gate<Fake>) -> Vec<Prompt> {
+    g.host().asked.lock().unwrap().clone()
+}
+
+fn out(r: &Response) -> String {
+    String::from_utf8_lossy(&r.stdout).into_owned()
+}
+
+fn deny_all(g: &Gate<Fake>) {
+    *g.host().answer.lock().unwrap() = Answer::no("denied by test");
+}
+
+#[test]
+fn same_session_same_item_asks_once() {
+    let g = gate();
+    assert_eq!(
+        out(&op(&g, S1, &["read", "op://V/I/a"])),
+        "VALUE[op://V/I/a]"
+    );
+    assert_eq!(
+        out(&op(&g, S1, &["read", "op://v/i/b"])),
+        "VALUE[op://v/i/b]"
+    );
+    assert_eq!(op(&g, S1, &["item", "get", "I", "--vault", "V"]).rc, 0);
+    assert_eq!(asked(&g).len(), 1);
+}
+
+#[test]
+fn other_item_asks_again() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S1, &["read", "op://V/J/a"]);
+    assert_eq!(asked(&g).len(), 2);
+}
+
+#[test]
+fn item_without_vault_is_a_different_key() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S1, &["item", "get", "I"]);
+    assert_eq!(asked(&g).len(), 2);
+}
+
+#[test]
+fn other_session_asks_again() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S2, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 2);
+}
+
+#[test]
+fn denied_read_returns_error_and_grants_nothing() {
+    let g = gate();
+    deny_all(&g);
+    let r = op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(r.rc, 1);
+    assert!(
+        r.stderr_text().contains("denied by test"),
+        "{}",
+        r.stderr_text()
+    );
+    assert!(r.stdout.is_empty());
+    assert!(
+        g.host().ops.lock().unwrap().is_empty(),
+        "op must not run when denied"
+    );
+    *g.host().answer.lock().unwrap() = Answer::yes();
+    assert_eq!(op(&g, S1, &["read", "op://V/I/a"]).rc, 0);
+    assert_eq!(asked(&g).len(), 2);
+}
+
+#[test]
+fn meta_needs_no_approval() {
+    let g = gate();
+    assert_eq!(out(&op(&g, S1, &["vault", "list"])), "VAULTS\n");
+    assert_eq!(op(&g, S1, &["item", "list"]).rc, 0);
+    assert!(asked(&g).is_empty());
+}
+
+#[test]
+fn refused_commands_never_reach_op() {
+    let g = gate();
+    let r = op(&g, S1, &["signin"]);
+    assert_eq!(r.rc, 1);
+    assert!(r.stderr_text().contains("refused"));
+    assert!(asked(&g).is_empty());
+    assert!(g.host().ops.lock().unwrap().is_empty());
+}
+
+#[test]
+fn writes_ask_every_time_with_values_masked() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S1, &["item", "edit", "I", "--vault", "V", "password=x"]);
+    op(&g, S1, &["item", "edit", "I", "--vault", "V", "password=y"]);
+    let writes: Vec<_> = asked(&g)
+        .into_iter()
+        .filter(|p| p.action == Action::Write)
+        .collect();
+    assert_eq!(writes.len(), 2);
+    for p in &writes {
+        assert!(p.command.contains("password=***"), "{}", p.command);
+        assert!(!p.command.contains("password=x") && !p.targets.concat().contains("password=x"));
+    }
+}
+
+#[test]
+fn resolve_returns_values_after_one_prompt() {
+    let g = gate();
+    let r = resolve(&g, S1, &["op://V/I/t", "op://V/J/u"]);
+    assert_eq!(r.rc, 0, "{}", r.stderr_text());
+    assert_eq!(r.values["op://V/I/t"], "VALUE[op://V/I/t]");
+    assert_eq!(asked(&g).len(), 1);
+    assert_eq!(asked(&g)[0].targets, vec!["op://V/I/t", "op://V/J/u"]);
+    resolve(&g, S1, &["op://V/I/t"]);
+    assert_eq!(asked(&g).len(), 1);
+}
+
+#[test]
+fn resolve_asks_only_for_items_not_yet_granted() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    resolve(&g, S1, &["op://V/I/t", "op://V/J/u"]);
+    assert_eq!(asked(&g)[1].targets, vec!["op://V/J/u"]);
+}
+
+#[test]
+fn resolve_refuses_variable_refs_without_asking() {
+    let g = gate();
+    let r = resolve(&g, S1, &["op://$V/I/t"]);
+    assert_eq!(r.rc, 1);
+    assert!(asked(&g).is_empty());
+}
+
+#[test]
+fn resolve_reports_op_failure() {
+    let g = gate();
+    let r = resolve(&g, S1, &["op://V/I/fail"]);
+    assert_eq!(r.rc, 1);
+    assert!(r.stderr_text().contains("boom"));
+    assert!(r.values.is_empty());
+}
+
+#[test]
+fn inject_from_file_resolves_only_template_refs() {
+    let g = gate();
+    g.host()
+        .write_file(
+            Path::new("/w/tpl"),
+            b"A={{ op://V/I/a }}\nB=op://V/J/b\n",
+            0o644,
+            false,
+        )
+        .unwrap();
+    let r = op(&g, S1, &["inject", "-i", "tpl"]);
+    assert_eq!(r.rc, 0, "{}", r.stderr_text());
+    assert_eq!(out(&r), "A=VALUE[op://V/I/a]\nB=VALUE[op://V/J/b]\n");
+    assert_eq!(asked(&g).len(), 1);
+    assert_eq!(asked(&g)[0].targets, vec!["op://V/I/a", "op://V/J/b"]);
+}
+
+#[test]
+fn inject_from_stdin() {
+    let g = gate();
+    let r = op_in(&g, S1, &["inject"], Some("X={{ op://V/I/x }}"));
+    assert_eq!(out(&r), "X=VALUE[op://V/I/x]");
+}
+
+#[test]
+fn inject_without_refs_needs_no_approval() {
+    let g = gate();
+    assert_eq!(out(&op_in(&g, S1, &["inject"], Some("plain"))), "plain");
+    assert!(asked(&g).is_empty());
+}
+
+#[test]
+fn inject_out_file_is_private_and_not_clobbered() {
+    let g = gate();
+    let r = op_in(
+        &g,
+        S1,
+        &["inject", "-o", "out.env"],
+        Some("X={{ op://V/I/x }}"),
+    );
+    assert_eq!(r.rc, 0, "{}", r.stderr_text());
+    assert!(r.stdout.is_empty());
+    let (body, mode) = g.host().files.lock().unwrap()[Path::new("/w/out.env")].clone();
+    assert_eq!(
+        (body.as_slice(), mode),
+        (&b"X=VALUE[op://V/I/x]"[..], 0o600)
+    );
+
+    let r = op_in(&g, S1, &["inject", "-o", "out.env"], Some("Y"));
+    assert!(r.stderr_text().contains("exists"), "{}", r.stderr_text());
+    let r = op_in(
+        &g,
+        S1,
+        &["inject", "-o", "out.env", "--force", "--file-mode", "0640"],
+        Some("Y"),
+    );
+    assert_eq!(r.rc, 0);
+    assert_eq!(
+        g.host().files.lock().unwrap()[Path::new("/w/out.env")].1,
+        0o640
+    );
+}
+
+#[test]
+fn inject_refuses_bad_refs_and_bad_mode() {
+    let g = gate();
+    assert_eq!(op_in(&g, S1, &["inject"], Some("{{ op://$V/I/x }}")).rc, 1);
+    assert_eq!(
+        op_in(&g, S1, &["inject", "--file-mode", "rw"], Some("x")).rc,
+        1
+    );
+    assert!(asked(&g).is_empty());
+}
+
+#[test]
+fn prompt_shows_reason_session_and_command() {
+    let g = gate();
+    let mut r = req(Call::Op {
+        argv: vec!["read".into(), "op://V/I/a".into()],
+        stdin: None,
+    });
+    r.reason = "deploy dns".into();
+    g.handle(S1, &r);
+    let p = &asked(&g)[0];
+    assert_eq!(
+        (p.reason.as_str(), p.session.as_str(), p.cwd.as_str()),
+        ("deploy dns", "proj · 100", "/w")
+    );
+    assert_eq!(p.command, "op read op://V/I/a");
+    let text = p.text(600);
+    assert!(
+        text.contains("理由：deploy dns") && text.contains("• op://V/I/a"),
+        "{text}"
+    );
+}
+
+#[test]
+fn prompt_text_is_cut_to_limit() {
+    let p = Prompt {
+        action: Action::Read,
+        targets: vec!["x".repeat(50)],
+        session: "s".into(),
+        cwd: "/".into(),
+        reason: String::new(),
+        command: "c".into(),
+        workspace: String::new(),
+        surface: String::new(),
+    };
+    let t = p.text(20);
+    assert_eq!(t.chars().count(), 20);
+    assert!(t.ends_with('…'));
+}
+
+#[test]
+fn grants_expire_after_ttl() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    *g.host().now.lock().unwrap() += TTL.as_secs_f64() + 1.0;
+    op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 2);
+}
+
+#[test]
+fn prune_drops_grants_of_dead_sessions() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S2, &["read", "op://V/I/a"]);
+    g.prune(|s| *s == S2);
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S2, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 3);
+}
+
+#[test]
+fn keepalive_always_runs_whoami_and_prunes() {
+    let g = gate();
+    assert_eq!(g.keepalive(|_| true).rc, 0, "runs even with no grants");
+    assert_eq!(
+        g.host().ops.lock().unwrap().last().unwrap(),
+        &vec!["whoami".to_owned()]
+    );
+    op(&g, S1, &["read", "op://V/I/a"]);
+    g.keepalive(|_| false);
+    op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 2, "pruned session asks again");
+}
+
+#[test]
+fn prompt_carries_cmux_location() {
+    let g = gate();
+    let mut r = req(Call::Op {
+        argv: vec!["read".into(), "op://V/I/a".into()],
+        stdin: None,
+    });
+    r.env.insert("CMUX_WORKSPACE_ID".into(), "ws1".into());
+    r.env.insert("CMUX_SURFACE_ID".into(), "sf1".into());
+    g.handle(S1, &r);
+    let p = &asked(&g)[0];
+    assert_eq!((p.workspace.as_str(), p.surface.as_str()), ("ws1", "sf1"));
+}
+
+#[test]
+fn brief_fits_limit_and_keeps_how_to_answer() {
+    let mut p = Prompt {
+        action: Action::Read,
+        targets: vec!["op://V/I".into()],
+        session: "proj · 42e457c0".into(),
+        cwd: "/".into(),
+        reason: "deploy".into(),
+        command: "op read op://V/I/x".into(),
+        workspace: String::new(),
+        surface: String::new(),
+    };
+    let b = p.brief(200);
+    assert_eq!(
+        b,
+        "laplus：Claude 要读取 1Password op://V/I｜会话 proj · 42e457c0｜理由 deploy｜填 y 批准"
+    );
+    p.targets = (0..50).map(|i| format!("op://vault/item-{i}")).collect();
+    let b = p.brief(200);
+    assert!(b.chars().count() <= 200, "{b}");
+    assert!(b.ends_with("｜填 y 批准") && b.contains('…'), "{b}");
+}
+
+#[test]
+fn every_request_is_audited_without_values() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S1, &["item", "edit", "I", "password=hunter2"]);
+    resolve(&g, S1, &["op://V/J/t"]);
+    op(&g, S1, &["signin"]);
+    let audit = g.host().audit.lock().unwrap().clone();
+    assert_eq!(audit.len(), 4);
+    assert_eq!(audit[0].kind, Some("read"));
+    assert_eq!(audit[0].approved, Some(true));
+    assert_eq!(audit[0].items, vec![["v".to_owned(), "i".to_owned()]]);
+    assert_eq!(
+        (audit[2].call, audit[3].kind, audit[3].rc),
+        ("resolve", Some("deny"), 1)
+    );
+    let json = serde_json::to_string(&audit).unwrap();
+    assert!(
+        !json.contains("VALUE[") && !json.contains("hunter2"),
+        "{json}"
+    );
+}
