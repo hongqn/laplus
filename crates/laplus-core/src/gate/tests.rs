@@ -132,6 +132,9 @@ impl Host for Fake {
         mode: u32,
         overwrite: bool,
     ) -> io::Result<()> {
+        if path.ends_with("readonly") {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut files = self.files.lock().unwrap();
         if files.contains_key(path) && !overwrite {
             return Err(io::ErrorKind::AlreadyExists.into());
@@ -845,5 +848,21 @@ fn inject_does_not_overwrite_without_force() {
     assert_eq!(
         op_in(&g, S1, &["inject", "-o", "out", "--force"], tpl).rc,
         0
+    );
+}
+
+#[test]
+fn inject_reports_other_write_errors_as_they_are() {
+    let g = gate();
+    let r = op_in(
+        &g,
+        S1,
+        &["inject", "-o", "readonly"],
+        Some("{{ op://V/I/a }}"),
+    );
+    assert!(
+        r.stderr_text().contains("cannot write"),
+        "{}",
+        r.stderr_text()
     );
 }

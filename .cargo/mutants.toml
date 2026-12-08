@@ -3,4 +3,6 @@
 exclude_re = [
     # `Response::ok()` is `Default::default()`.
     "replace Response::ok -> Self with Default::default\\(\\)",
+    # Kani proof helpers: compiled only under `cfg(kani)`, never by the tests.
+    "proofs::",
 ]
