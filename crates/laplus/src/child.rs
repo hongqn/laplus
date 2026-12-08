@@ -1,18 +1,21 @@
 //! Run a child process with input, captured output and a time limit.
 
 use std::io::{self, Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Run `cmd` to completion, feeding `stdin`. `Ok(None)` if it ran past
-/// `timeout`; it is then killed.
+/// `timeout`; it is then killed with its whole process group, so a child it
+/// started cannot keep the output pipes (and this call) open.
 pub fn run(
     cmd: &mut Command,
     stdin: Option<&[u8]>,
     timeout: Duration,
 ) -> io::Result<Option<Output>> {
     let mut child = cmd
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -35,6 +38,7 @@ pub fn run(
             break Some(status);
         }
         if Instant::now() >= deadline {
+            crate::macos::kill_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -80,6 +84,19 @@ mod tests {
             ),
             (&b"in"[..], &b"err\n"[..], Some(3))
         );
+    }
+
+    #[test]
+    fn kills_the_childs_children_on_timeout() {
+        let t = Instant::now();
+        let out = run(
+            Command::new("/bin/sh").args(["-c", "sleep 5; echo late"]),
+            None,
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        assert!(out.is_none());
+        assert!(t.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

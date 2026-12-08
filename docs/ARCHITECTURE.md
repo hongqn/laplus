@@ -46,10 +46,11 @@ it: the core cannot reach the OS.
 - `host`: `SystemHost`, the real `Host`. It starts op as `laplus exec-op <op> <args>`, which replaces
   itself with op while disclaiming responsibility: macOS checks access to 1Password's group container
   (how op finds the desktop app) against the responsible process, and refuses the ad-hoc signed laplus
-  that launchd started ("no account found"). `owner_approver` asks on the phone (`phone`) when the owner
-  is away (screen locked or idle 2 min), otherwise runs `laplus touchid <text>` as a child with a
-  timeout and falls back to the phone if nobody answers.
-- `phone`: approval through a running psycommux (its `secret` request socket); answering `y` approves.
+  that launchd started ("no account found"). `owner_approver` asks through the away approver (`away`) when
+  the owner is away (screen locked or idle 2 min), otherwise runs `laplus touchid <text>` as a child
+  with a timeout and falls back to the away approver if nobody answers.
+- `away`: runs the owner's away approver (a program; JSON on stdin, exit 0 approves, killed at the
+  timeout). laplus knows no phone channel; `adapters/psycommux.sh` is one.
 - `macos/`: all `unsafe` code. `procs` reads the process tree with `proc_pidinfo` and `KERN_PROCARGS2`
   (matching the executable path as started, e.g. `~/.local/bin/claude`, not the resolved versioned
   file); `touchid` calls LocalAuthentication; `mod.rs` has the peer pid, `setsid`, the screen lock and idle

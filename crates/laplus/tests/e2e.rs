@@ -64,8 +64,8 @@ fn setup(start_daemon: bool) -> Env {
         keepalive: Duration::ZERO,
         op_timeout: Duration::from_secs(30),
         touchid_timeout: Duration::from_secs(5),
-        phone_socket: dir.join("no-psycommux.sock"),
-        phone_timeout: Duration::from_secs(5),
+        away_approver: dir.join("no-approver"),
+        away_timeout: Duration::from_secs(5),
         host_name: "mac".into(),
     };
     let asked = Arc::new(Mutex::new(vec![]));
@@ -402,4 +402,48 @@ fn local_socket_refuses_a_claimed_origin() {
     BufReader::new(s).read_line(&mut line).unwrap();
     assert!(line.contains(r#""rc":2"#), "{line}");
     assert!(e.asked().is_empty());
+}
+
+#[test]
+fn psycommux_adapter_passes_brief_timeout_and_location() {
+    let e = setup(false);
+    let seen = e.dir.join("seen");
+    write_exe(
+        &e.dir.join("fake-psycommux"),
+        &format!(
+            "#!/bin/sh\nprintf '%s|' \"$CMUX_WORKSPACE_ID\" \"$@\" > {}\nexit 1\n",
+            seen.display()
+        ),
+    );
+    let adapter = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../adapters/psycommux.sh"
+    ))
+    .unwrap()
+    .replace(
+        "@PSYCOMMUX@",
+        &e.dir.join("fake-psycommux").to_string_lossy(),
+    );
+    write_exe(&e.dir.join("away-approver"), &adapter);
+    let prompt = Prompt {
+        action: laplus_core::Action::Read,
+        targets: vec!["op://V/I".into()],
+        session: "proj · 1".into(),
+        cwd: "/".into(),
+        reason: String::new(),
+        command: "op read op://V/I/f".into(),
+        workspace: "ws1".into(),
+        surface: String::new(),
+    };
+    let a = laplus::away::ask(
+        &prompt,
+        &e.dir.join("away-approver"),
+        Duration::from_secs(7),
+    );
+    assert!(!a.ok, "exit 1 declines");
+    let seen = fs::read_to_string(seen).unwrap();
+    assert!(
+        seen.starts_with("ws1|confirm|--timeout|7|--|laplus：Claude 要读取 1Password op://V/I"),
+        "{seen}"
+    );
 }

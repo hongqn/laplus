@@ -89,6 +89,14 @@ pub fn exec_disclaimed(program: &str, args: &[String]) -> std::io::Error {
     }
 }
 
+/// SIGKILL the process group `pgid` (a child started with `process_group(0)`).
+pub fn kill_group(pgid: u32) {
+    // SAFETY: killpg has no memory-safety preconditions.
+    unsafe {
+        libc::killpg(pgid as libc::pid_t, libc::SIGKILL);
+    }
+}
+
 /// The pid of this process.
 pub fn own_pid() -> u32 {
     std::process::id()

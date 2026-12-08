@@ -123,6 +123,7 @@ fn install() -> Result {
     std::os::unix::fs::symlink("laplus", &op).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(bin.join("laplus-touchid")); // Swift helper of the Python version
     link_homebrew_op(&bin.join("laplus"))?;
+    install_away_approver(&bin.join("away-approver"))?;
 
     eprintln!("== launch agent {}", plist.display());
     let template = fs::read_to_string(root().join("launchd/local.laplus.plist.in"))
@@ -159,6 +160,31 @@ fn install() -> Result {
         eprintln!("  echo 'export PATH=\"$HOME/.local/laplus/bin:$PATH\"' >> ~/.zshrc");
     }
     Ok(())
+}
+
+/// The approver used while the owner is away: kept if one is installed (it
+/// is the owner's choice of channel), else the psycommux adapter, with
+/// psycommux found from `$PSYCOMMUX` or PATH.
+fn install_away_approver(path: &Path) -> Result {
+    if path.exists() {
+        eprintln!("== keeping {}", path.display());
+        return Ok(());
+    }
+    let psycommux = env::var("PSYCOMMUX").or_else(|_| which("psycommux"));
+    let Ok(psycommux) = psycommux else {
+        eprintln!(
+            "== no away approver: set PSYCOMMUX=/path/to/psycommux and re-run, or install your own \
+             as {} (see crates/laplus/src/away.rs)",
+            path.display()
+        );
+        return Ok(());
+    };
+    eprintln!("== away approver {} -> {psycommux}", path.display());
+    let script = fs::read_to_string(root().join("adapters/psycommux.sh"))
+        .map_err(|e| e.to_string())?
+        .replace("@PSYCOMMUX@", &psycommux);
+    fs::write(path, script).map_err(|e| e.to_string())?;
+    set_mode(path, 0o755)
 }
 
 /// The shim on `host` (a Rex host label), and the forward to it from here.

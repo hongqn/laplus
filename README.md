@@ -4,8 +4,9 @@ An approval gate between coding agents (Claude Code) and the 1Password CLI on
 macOS. Each agent session must be approved **once per 1Password item** it
 reads, and **every time** it writes. At the Mac, approval is a Touch ID prompt
 that names the session, the item, the reason and the command. Away from the
-Mac (screen locked, or idle 2 minutes) it is a request on the phone through
-[psycommux](https://github.com/hongqn/psycommux): answer `y` to approve.
+Mac (screen locked, or idle 2 minutes) it is a request on the phone, with
+Approve and Decline buttons, through an *away approver*: a program you choose
+(by default the adapter for [psycommux](https://github.com/hongqn/psycommux)).
 
 Background and measurements: [docs/background.md](docs/background.md).
 
@@ -65,9 +66,12 @@ What has to hold for agents to use 1Password while you are out:
 - **laplus stays authorized.** It runs `op whoami` every 5 minutes so 1Password's CLI authorization
   (10 minutes idle) does not lapse. Its 12-hour cap still applies: authorize (one `op` call at the
   Mac) shortly before leaving.
-- **psycommux runs**, started from a cmux terminal that stays open, and the phone is subscribed.
-  Check with `laplus check-phone` (answer `y`).
-  Approve within `LAPLUS_PHONE_TIMEOUT` (100 s, under an agent's 2-minute Bash timeout).
+- **The away approver works.** `~/.local/laplus/bin/away-approver` (or `LAPLUS_AWAY_APPROVER`)
+  gets the request as JSON on stdin and exits 0 to approve, 1 to decline; it is killed after the
+  timeout, which must withdraw the request. Contract: `crates/laplus/src/away.rs`. `cargo xtask
+  install` puts the psycommux adapter (`adapters/psycommux.sh`) there unless a file exists; it needs
+  psycommux running (from a cmux terminal) and the phone subscribed. Check with `laplus check-away`.
+  Approve within `LAPLUS_AWAY_TIMEOUT` (100 s, under an agent's 2-minute Bash timeout).
 - **Agents reach the shim.** `cargo xtask install` also points `/opt/homebrew/bin/op` at laplus, so
   sessions started before the PATH change go through it too. `brew upgrade 1password-cli` undoes
   that link (op then works without laplus); re-run install.
@@ -143,6 +147,5 @@ rules for coding agents: [AGENTS.md](AGENTS.md).
 
 ## Next
 
-- Approve/deny buttons on the phone instead of typing `y` (needs a psycommux change).
 - Do not run an approved write when the agent's call has already given up.
 - Check that the `op whoami` keepalive really keeps the app authorization alive.

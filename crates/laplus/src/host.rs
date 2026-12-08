@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use laplus_core::{Answer, AuditEntry, Host, OpOutput, Prompt, Session};
 
 use crate::config::Config;
-use crate::{child, macos, phone};
+use crate::{away, child, macos};
 
 /// Caller variables passed on to `op`. Everything else comes from the daemon.
 const PASS_ENV: &[&str] = &[
@@ -146,18 +146,18 @@ impl Host for SystemHost {
     }
 }
 
-/// Ask the owner where they are: with Touch ID at the Mac, on the phone (via
-/// psycommux) when they are away (screen locked or idle for 2 minutes). A
+/// Ask the owner where they are: with Touch ID at the Mac, through the away
+/// approver (their phone) when they are away (screen locked or idle for 2 minutes). A
 /// Touch ID dialog nobody answers falls back to the phone, for an owner who
 /// just walked away.
 pub fn owner_approver(cfg: &Config) -> Approver {
     let cfg = cfg.clone();
     Box::new(move |prompt: &Prompt| {
         if macos::owner_away() {
-            return phone::ask(prompt, &cfg.phone_socket, cfg.phone_timeout);
+            return away::ask(prompt, &cfg.away_approver, cfg.away_timeout);
         }
         match touchid(prompt, cfg.touchid_timeout) {
-            None => phone::ask(prompt, &cfg.phone_socket, cfg.phone_timeout),
+            None => away::ask(prompt, &cfg.away_approver, cfg.away_timeout),
             Some(answer) => answer,
         }
     })

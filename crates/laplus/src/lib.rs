@@ -5,11 +5,11 @@
 //! is confined to [`macos`].
 #![deny(unsafe_code)]
 
+pub mod away;
 pub mod child;
 pub mod config;
 pub mod daemon;
 pub mod host;
 #[allow(unsafe_code)]
 pub mod macos;
-pub mod phone;
 pub mod shim;

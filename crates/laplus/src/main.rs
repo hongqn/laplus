@@ -10,10 +10,10 @@ use laplus::macos::touchid;
 use laplus::{daemon, shim};
 
 const USAGE: &str = "\
-usage: laplus [serve|status|check-phone]
+usage: laplus [serve|status|check-away]
   serve        run the daemon (default; launchd runs this)
   status       check that the daemon is reachable
-  check-phone  send a test approval to the phone via psycommux (answer y)
+  check-away   send a test request through the away approver (approve it)
 Invoked as `op` (symlink), laplus is the op shim.";
 
 fn main() -> ExitCode {
@@ -39,22 +39,22 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Some("check-phone") => {
+        Some("check-away") => {
             let prompt = laplus_core::Prompt {
                 action: laplus_core::Action::Read,
-                targets: vec!["op://test/laplus-check-phone".into()],
-                session: "laplus check-phone".into(),
+                targets: vec!["op://test/laplus-check-away".into()],
+                session: "laplus check-away".into(),
                 cwd: String::new(),
-                reason: "测试手机审批，填 y 即通过（不会读取任何内容）".into(),
-                command: "laplus check-phone".into(),
+                reason: "测试离开时的审批，批准即通过（不会读取任何内容）".into(),
+                command: "laplus check-away".into(),
                 workspace: env::var("CMUX_WORKSPACE_ID").unwrap_or_default(),
                 surface: env::var("CMUX_SURFACE_ID").unwrap_or_default(),
             };
             eprintln!(
-                "waiting for the answer on the phone ({})...",
-                cfg.phone_socket.display()
+                "waiting for the answer through {}...",
+                cfg.away_approver.display()
             );
-            let answer = laplus::phone::ask(&prompt, &cfg.phone_socket, cfg.phone_timeout);
+            let answer = laplus::away::ask(&prompt, &cfg.away_approver, cfg.away_timeout);
             if answer.ok {
                 println!("approved on the phone");
                 ExitCode::SUCCESS

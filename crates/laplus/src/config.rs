@@ -25,16 +25,17 @@ pub struct Config {
     pub op_timeout: Duration,
     /// Limit for one approval dialog. `LAPLUS_TOUCHID_TIMEOUT` (seconds).
     pub touchid_timeout: Duration,
-    /// psycommux's request socket, for approval on the phone while the owner is
-    /// away. `LAPLUS_PSYCOMMUX_SOCKET`, default `~/.psycommux/secret-8787.sock`.
-    pub phone_socket: PathBuf,
+    /// The program that asks the owner on their phone while they are away
+    /// (see [`crate::away`]). `LAPLUS_AWAY_APPROVER`, default
+    /// `~/.local/laplus/bin/away-approver`.
+    pub away_approver: PathBuf,
+    /// Limit for one approval while away. `LAPLUS_AWAY_TIMEOUT` (seconds).
+    /// Kept under an agent's 2-minute Bash timeout: an approval that outlives
+    /// the agent's call would still run the command (a write!) unseen.
+    pub away_timeout: Duration,
     /// This host's name in a remote caller's prompts. `LAPLUS_HOST`, default
     /// the short host name.
     pub host_name: String,
-    /// Limit for one approval on the phone. `LAPLUS_PHONE_TIMEOUT` (seconds).
-    /// Kept under an agent's 2-minute Bash timeout: an approval that outlives
-    /// the agent's call would still run the command (a write!) unseen.
-    pub phone_timeout: Duration,
 }
 
 impl Config {
@@ -52,9 +53,11 @@ impl Config {
             keepalive: secs("LAPLUS_KEEPALIVE", 300),
             op_timeout: secs("LAPLUS_OP_TIMEOUT", 60),
             touchid_timeout: secs("LAPLUS_TOUCHID_TIMEOUT", 90),
-            phone_socket: var("LAPLUS_PSYCOMMUX_SOCKET")
-                .map_or_else(|| home.join(".psycommux/secret-8787.sock"), PathBuf::from),
-            phone_timeout: secs("LAPLUS_PHONE_TIMEOUT", 100),
+            away_approver: var("LAPLUS_AWAY_APPROVER").map_or_else(
+                || home.join(".local/laplus/bin/away-approver"),
+                PathBuf::from,
+            ),
+            away_timeout: secs("LAPLUS_AWAY_TIMEOUT", 100),
             host_name: var("LAPLUS_HOST").unwrap_or_else(crate::macos::short_host_name),
         }
     }
