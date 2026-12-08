@@ -115,6 +115,8 @@ pub fn cwd(pid: u32) -> Option<PathBuf> {
     // SAFETY: fully written by the kernel; vip_path is a nul-terminated C string
     // within a zero-initialized buffer.
     let info = unsafe { info.assume_init() };
+    // SAFETY: `vip_path` is `[[c_char; 32]; 32]`: 1024 bytes, alignment 1, so
+    // it can be viewed as `[u8; 1024]`; the reference borrows `info`.
     let raw: &[u8; 1024] = unsafe { &*(&raw const info.pvi_cdir.vip_path).cast() };
     let path = CStr::from_bytes_until_nul(raw)
         .ok()?

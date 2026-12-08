@@ -29,6 +29,8 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+# Every unsafe block says why it is sound (`// SAFETY: ...`).
+undocumented_unsafe_blocks = "deny"
 
 [profile.release]
 strip = true

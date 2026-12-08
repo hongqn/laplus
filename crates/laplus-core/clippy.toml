@@ -1,0 +1,38 @@
+# laplus-core decides; it does no IO. Everything from the outside world comes
+# through the `Host` trait, so the whole flow runs in microseconds against a
+# fake. These bans make that a check instead of a convention. (This file
+# replaces the workspace clippy.toml for this crate, so it repeats it.)
+allow-unwrap-in-tests = true
+
+disallowed-types = [
+    { path = "std::fs::File", reason = "core does no IO: add a Host method" },
+    { path = "std::fs::OpenOptions", reason = "core does no IO: add a Host method" },
+    { path = "std::process::Command", reason = "core does no IO: run op through Host::run_op" },
+    { path = "std::net::TcpStream", reason = "core does no IO" },
+    { path = "std::net::TcpListener", reason = "core does no IO" },
+    { path = "std::os::unix::net::UnixStream", reason = "core does no IO" },
+    { path = "std::os::unix::net::UnixListener", reason = "core does no IO" },
+    { path = "std::time::SystemTime", reason = "the clock is Host::now, so tests control time" },
+    { path = "std::time::Instant", reason = "the clock is Host::now, so tests control time" },
+]
+
+disallowed-methods = [
+    { path = "std::fs::read", reason = "core does no IO: Host::read_file" },
+    { path = "std::fs::read_to_string", reason = "core does no IO: Host::read_file" },
+    { path = "std::fs::write", reason = "core does no IO: Host::write_file" },
+    { path = "std::fs::remove_file", reason = "core does no IO" },
+    { path = "std::fs::create_dir_all", reason = "core does no IO" },
+    { path = "std::env::var", reason = "configuration is read by the shell crate" },
+    { path = "std::env::var_os", reason = "configuration is read by the shell crate" },
+    { path = "std::env::vars", reason = "configuration is read by the shell crate" },
+    { path = "std::thread::sleep", reason = "core does not wait; time comes from Host::now" },
+    { path = "std::thread::spawn", reason = "threads belong to the daemon" },
+]
+
+disallowed-macros = [
+    { path = "std::println", reason = "core does not log: output could carry a value" },
+    { path = "std::eprintln", reason = "core does not log: output could carry a value" },
+    { path = "std::print", reason = "core does not log: output could carry a value" },
+    { path = "std::eprint", reason = "core does not log: output could carry a value" },
+    { path = "std::dbg", reason = "core does not log: output could carry a value" },
+]
