@@ -57,8 +57,9 @@ pub fn ask(prompt: &Prompt, approver: &Path, timeout: Duration) -> Answer {
                 .collect::<String>();
             match out.status.code() {
                 Some(0) => Answer::yes(),
+                // The approver's own words, if it says why.
                 Some(1) if why.is_empty() => Answer::no("declined on the phone"),
-                Some(1) => Answer::no(format!("declined on the phone: {why}")),
+                Some(1) => Answer::no(why),
                 _ => Answer::no(format!(
                     "the owner is away and {} failed ({}): {why}",
                     approver.display(),
