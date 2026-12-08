@@ -29,6 +29,9 @@ fn remote(host: &str) -> Session {
     }
 }
 
+/// An item ID the fake host knows the title of.
+const TITLED_ID: &str = "q2zm4ycw7xnkb3hd5tj8vrl6pa";
+
 /// Fake `op`: `read` prints `VALUE[<ref>]` (fails for refs containing "fail"),
 /// `vault ...` prints `VAULTS`, anything else `OP <args>`.
 struct Fake {
@@ -65,6 +68,9 @@ impl Host for Fake {
     }
     fn describe(&self, s: &Session) -> String {
         format!("proj · {}", s.pid)
+    }
+    fn item_title(&self, _vault: &str, id: &str) -> Option<String> {
+        (id == TITLED_ID).then(|| "Server root".into())
     }
     fn run_op(
         &self,
@@ -296,7 +302,7 @@ fn resolve_returns_values_after_one_prompt() {
     assert_eq!(r.rc, 0, "{}", r.stderr_text());
     assert_eq!(r.values["op://V/I/t"], "VALUE[op://V/I/t]");
     assert_eq!(asked(&g).len(), 1);
-    assert_eq!(asked(&g)[0].targets, vec!["op://V/I/t", "op://V/J/u"]);
+    assert_eq!(asked(&g)[0].targets, vec!["V › I › t", "V › J › u"]);
     resolve(&g, S1, &["op://V/I/t"]);
     assert_eq!(asked(&g).len(), 1);
 }
@@ -306,7 +312,7 @@ fn resolve_asks_only_for_items_not_yet_granted() {
     let g = gate();
     op(&g, S1, &["read", "op://V/I/a"]);
     resolve(&g, S1, &["op://V/I/t", "op://V/J/u"]);
-    assert_eq!(asked(&g)[1].targets, vec!["op://V/J/u"]);
+    assert_eq!(asked(&g)[1].targets, vec!["V › J › u"]);
 }
 
 #[test]
@@ -341,7 +347,7 @@ fn inject_from_file_resolves_only_template_refs() {
     assert_eq!(r.rc, 0, "{}", r.stderr_text());
     assert_eq!(out(&r), "A=VALUE[op://V/I/a]\nB=VALUE[op://V/J/b]\n");
     assert_eq!(asked(&g).len(), 1);
-    assert_eq!(asked(&g)[0].targets, vec!["op://V/I/a", "op://V/J/b"]);
+    assert_eq!(asked(&g)[0].targets, vec!["V › I › a", "V › J › b"]);
 }
 
 #[test]
@@ -417,9 +423,36 @@ fn prompt_shows_reason_session_and_command() {
     );
     assert_eq!(p.command, "op read op://V/I/a");
     let text = p.text(600);
+    assert_eq!(
+        text,
+        "\n读取 1Password：\n• V › I › a\n会话：proj · 100\n理由：deploy dns"
+    );
+}
+
+/// macOS puts "laplus is trying to" before the text: the leading newline
+/// keeps that on its own line. An item asked for by ID shows its title.
+#[test]
+fn prompt_shows_item_title_instead_of_id() {
+    let g = gate();
+    op(&g, S1, &["read", &format!("op://SA/{TITLED_ID}/server")]);
+    assert_eq!(asked(&g)[0].targets, vec!["SA › Server root › server"]);
+}
+
+#[test]
+fn prompt_text_shows_command_only_when_it_says_more() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(&g, S1, &["item", "edit", "I", "--vault", "V", "password=x"]);
+    let asked = asked(&g);
     assert!(
-        text.contains("理由：deploy dns") && text.contains("• op://V/I/a"),
-        "{text}"
+        !asked[0].text(600).contains("命令"),
+        "{}",
+        asked[0].text(600)
+    );
+    assert!(
+        asked[1].text(600).contains("命令：op item edit"),
+        "{}",
+        asked[1].text(600)
     );
 }
 
@@ -489,10 +522,10 @@ fn prompt_carries_cmux_location() {
 }
 
 #[test]
-fn brief_fits_limit_and_keeps_how_to_answer() {
+fn brief_puts_items_first_and_fits_limit() {
     let mut p = Prompt {
         action: Action::Read,
-        targets: vec!["op://V/I".into()],
+        targets: vec!["V › I".into()],
         session: "proj · 42e457c0".into(),
         cwd: "/".into(),
         reason: "deploy".into(),
@@ -501,14 +534,11 @@ fn brief_fits_limit_and_keeps_how_to_answer() {
         surface: String::new(),
     };
     let b = p.brief(200);
-    assert_eq!(
-        b,
-        "laplus：Claude 要读取 1Password op://V/I｜会话 proj · 42e457c0｜理由 deploy｜填 y 批准"
-    );
+    assert_eq!(b, "laplus 读取 V › I｜proj · 42e457c0｜理由 deploy");
     p.targets = (0..50).map(|i| format!("op://vault/item-{i}")).collect();
     let b = p.brief(200);
     assert!(b.chars().count() <= 200, "{b}");
-    assert!(b.ends_with("｜填 y 批准") && b.contains('…'), "{b}");
+    assert!(b.ends_with("｜理由 deploy") && b.contains('…'), "{b}");
 }
 
 #[test]

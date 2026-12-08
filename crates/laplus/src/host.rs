@@ -22,6 +22,10 @@ const PASS_ENV: &[&str] = &[
     "OP_CONFIG_DIR",
 ];
 
+/// Longest wait for an item's title before a prompt (`op item list` takes
+/// about 1.5 s); past it the prompt shows the ID.
+const TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// Decides a [`Prompt`]. The daemon uses [`owner_approver`]; tests use fakes.
 pub type Approver = Box<dyn Fn(&Prompt) -> Answer + Send + Sync>;
 
@@ -39,6 +43,34 @@ impl std::fmt::Debug for SystemHost {
 }
 
 impl SystemHost {
+    /// `op argv...` as the daemon runs it: through `laplus exec-op`, so op is
+    /// its own responsible process (macOS lets 1Password-signed op read
+    /// 1Password's app data, not laplus), with the daemon's environment minus
+    /// proxies plus the caller's [`PASS_ENV`] variables.
+    fn op_command(
+        &self,
+        argv: &[String],
+        cwd: &str,
+        caller_env: &BTreeMap<String, String>,
+    ) -> Command {
+        let mut cmd = Command::new(&self.cfg.launcher);
+        cmd.arg("exec-op")
+            .arg(&self.cfg.real_op)
+            .args(argv)
+            .env_clear();
+        // Proxies are dropped: op talks to the local app, and a proxy only gets in the way.
+        cmd.envs(std::env::vars().filter(|(k, _)| !k.to_lowercase().contains("proxy")));
+        cmd.envs(
+            caller_env
+                .iter()
+                .filter(|(k, _)| PASS_ENV.contains(&k.as_str())),
+        );
+        if Path::new(cwd).is_dir() {
+            cmd.current_dir(cwd);
+        }
+        cmd
+    }
+
     pub fn new(cfg: Config, approver: Approver) -> Self {
         Self { cfg, approver }
     }
@@ -70,23 +102,7 @@ impl Host for SystemHost {
         stdin: Option<&[u8]>,
         caller_env: &BTreeMap<String, String>,
     ) -> OpOutput {
-        // Through `laplus exec-op`, so op is its own responsible process: macOS
-        // lets 1Password-signed op read 1Password's app data, not laplus.
-        let mut cmd = Command::new(&self.cfg.launcher);
-        cmd.arg("exec-op")
-            .arg(&self.cfg.real_op)
-            .args(argv)
-            .env_clear();
-        // Proxies are dropped: op talks to the local app, and a proxy only gets in the way.
-        cmd.envs(std::env::vars().filter(|(k, _)| !k.to_lowercase().contains("proxy")));
-        cmd.envs(
-            caller_env
-                .iter()
-                .filter(|(k, _)| PASS_ENV.contains(&k.as_str())),
-        );
-        if Path::new(cwd).is_dir() {
-            cmd.current_dir(cwd);
-        }
+        let mut cmd = self.op_command(argv, cwd, caller_env);
         match child::run(&mut cmd, stdin, self.cfg.op_timeout) {
             Ok(Some(out)) => OpOutput {
                 rc: out.status.code().unwrap_or(1),
@@ -106,6 +122,21 @@ impl Host for SystemHost {
                 ..OpOutput::default()
             },
         }
+    }
+
+    fn item_title(&self, vault: &str, id: &str) -> Option<String> {
+        let mut argv: Vec<String> = ["item", "list", "--format", "json"]
+            .map(String::from)
+            .into();
+        if !vault.is_empty() {
+            argv.extend(["--vault".into(), vault.into()]);
+        }
+        let mut cmd = self.op_command(&argv, "/", &BTreeMap::new());
+        let out = child::run(&mut cmd, None, TITLE_TIMEOUT).ok()??;
+        let items: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).ok()?;
+        items.iter().find(|i| i["id"].as_str() == Some(id))?["title"]
+            .as_str()
+            .map(str::to_owned)
     }
 
     fn read_file(&self, path: &Path) -> io::Result<String> {

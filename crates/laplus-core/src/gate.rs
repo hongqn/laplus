@@ -70,19 +70,15 @@ pub struct Prompt {
 
 impl Prompt {
     /// A one-line summary for a phone notification, at most `limit` characters.
-    /// Items are cut first; the session, reason and how to answer always fit.
+    /// The items come first, so a cut-off banner still says what is asked;
+    /// when too long, items are cut and the session and reason kept.
     pub fn brief(&self, limit: usize) -> String {
-        let verb = match self.action {
-            Action::Read => "读取",
-            Action::Write => "修改",
-        };
-        let head = format!("laplus：Claude 要{verb} 1Password ");
-        let mut tail = format!("｜会话 {}", self.session);
+        let head = format!("laplus {}", self.verb());
+        let mut tail = format!("｜{}", self.session);
         if !self.reason.is_empty() {
             tail.push_str(&format!("｜理由 {}", self.reason));
         }
-        tail.push_str("｜填 y 批准");
-        let room = limit.saturating_sub(head.chars().count() + tail.chars().count());
+        let room = limit.saturating_sub(head.chars().count() + 1 + tail.chars().count());
         let items = self.targets.join("、");
         let items: String = if items.chars().count() <= room {
             items
@@ -91,23 +87,23 @@ impl Prompt {
             cut.push('…');
             cut
         };
-        let text = format!("{head}{items}{tail}");
+        let text = format!("{head} {items}{tail}");
         text.chars().take(limit).collect()
     }
 
-    /// The text shown in the approval dialog, cut to `limit` characters.
+    /// The text of the approval dialog, cut to `limit` characters. macOS shows
+    /// it after "laplus is trying to"; the leading newline puts that phrase on
+    /// a line of its own.
     pub fn text(&self, limit: usize) -> String {
-        let verb = match self.action {
-            Action::Read => "读取",
-            Action::Write => "修改",
-        };
-        let mut lines = vec![format!("让 Claude 会话{verb} 1Password：")];
+        let mut lines = vec![String::new(), format!("{} 1Password：", self.verb())];
         lines.extend(self.targets.iter().map(|t| format!("• {t}")));
         lines.push(format!("会话：{}", self.session));
         if !self.reason.is_empty() {
             lines.push(format!("理由：{}", self.reason));
         }
-        lines.push(format!("命令：{}", self.command));
+        if !self.command_is_plain_read() {
+            lines.push(format!("命令：{}", self.command));
+        }
         let text = lines.join("\n");
         if text.chars().count() <= limit {
             return text;
@@ -116,6 +112,30 @@ impl Prompt {
         cut.push('…');
         cut
     }
+
+    fn verb(&self) -> &'static str {
+        match self.action {
+            Action::Read => "读取",
+            Action::Write => "修改",
+        }
+    }
+
+    /// `op read` / `op item get` say no more than the items listed above them.
+    /// Other commands do: `op run` names the program the values go to.
+    fn command_is_plain_read(&self) -> bool {
+        self.action == Action::Read
+            && ["op read ", "op item get ", "op document get "]
+                .iter()
+                .any(|p| self.command.starts_with(p))
+    }
+}
+
+/// A target as shown to the owner: `op://V/I/f` becomes `V › I › f`.
+fn display_target(target: &str) -> String {
+    target.strip_prefix("op://").map_or_else(
+        || target.to_owned(),
+        |r| r.split('/').collect::<Vec<_>>().join(" › "),
+    )
 }
 
 /// The owner's answer to a [`Prompt`].
@@ -179,6 +199,10 @@ pub trait Host: Send + Sync {
     fn ask(&self, prompt: &Prompt) -> Answer;
     /// Short label for a session in prompts, e.g. `laplus · 42e457c0`.
     fn describe(&self, session: &Session) -> String;
+    /// The title of the item with ID `id` (in `vault`, if not empty), so a
+    /// prompt can name what the owner approves. Metadata only; `None` if
+    /// unknown or slow to find.
+    fn item_title(&self, vault: &str, id: &str) -> Option<String>;
     /// Run the real `op` with `argv`. `caller_env` holds the caller's `OP_*`
     /// variables; the host decides which to pass on.
     fn run_op(
@@ -474,6 +498,7 @@ impl<H: Host> Gate<H> {
                 (targets, missing)
             }
         };
+        let targets = targets.iter().map(|t| self.shown(t, items)).collect();
         let prompt = Prompt {
             action,
             targets,
@@ -506,6 +531,21 @@ impl<H: Host> Gate<H> {
             }
         }
         Ok(())
+    }
+
+    /// `target` as the owner sees it: `V › title › field` for an item named
+    /// by ID whose title the host can find, else `V › ID › field`.
+    fn shown(&self, target: &str, items: &[ItemKey]) -> String {
+        let mut shown = display_target(target);
+        for k in items {
+            if policy::is_item_id(&k.item)
+                && shown.contains(&k.item)
+                && let Some(title) = self.host.item_title(&k.vault, &k.item)
+            {
+                shown = shown.replace(&k.item, &title);
+            }
+        }
+        shown
     }
 
     /// `items` (deduplicated, in order) that `session` holds no live grant for.

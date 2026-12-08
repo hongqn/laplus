@@ -30,7 +30,9 @@ it: the core cannot reach the OS.
   scanning and one-pass rendering for `op inject`.
 - `gate`: `Gate<H: Host>` runs a request end to end: classify, check grants, ask through `Host::ask`
   (one prompt at a time), record grants, run `op` through `Host::run_op`, render templates, audit.
-  `Host` is the only door to the outside world (clock, prompt, process info, files, audit).
+  `Host` is the only door to the outside world (clock, prompt, process info, item titles, files, audit).
+  Prompts name items as `vault › title › field`: an item asked for by ID is looked up with
+  `op item list` (metadata only, no values) before asking.
 - `wire`: `Request` / `Response`, one JSON object per line, bytes in base64. `Origin` is a remote
   caller's session; `Origin::checked` vets what of it reaches prompts.
 

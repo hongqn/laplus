@@ -254,7 +254,7 @@ fn inject_resolves_template_refs_and_writes_private_file() {
     let r = e.session("op inject -i tpl");
     assert!(r.status.success(), "{}", stderr(&r));
     assert_eq!(stdout(&r), "A=VALUE[op://V/I/a]\nB=VALUE[op://V/J/b]\n");
-    assert_eq!(e.asked()[0].targets, vec!["op://V/I/a", "op://V/J/b"]);
+    assert_eq!(e.asked()[0].targets, vec!["V › I › a", "V › J › b"]);
 
     let r = e.session("echo 'X={{ op://V/I/a }}' | op inject -o out.env");
     assert!(r.status.success(), "{}", stderr(&r));
@@ -443,7 +443,7 @@ fn psycommux_adapter_passes_brief_timeout_and_location() {
     assert!(!a.ok, "exit 1 declines");
     let seen = fs::read_to_string(seen).unwrap();
     assert!(
-        seen.starts_with("ws1|confirm|--timeout|7|--|laplus：Claude 要读取 1Password op://V/I"),
+        seen.starts_with("ws1|confirm|--timeout|7|--|laplus 读取 op://V/I｜proj · 1"),
         "{seen}"
     );
 }

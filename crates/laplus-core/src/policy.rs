@@ -56,7 +56,7 @@ impl ItemKey {
 }
 
 /// 1Password item IDs: 26 lowercase letters and digits.
-fn is_item_id(s: &str) -> bool {
+pub fn is_item_id(s: &str) -> bool {
     s.len() == 26
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
