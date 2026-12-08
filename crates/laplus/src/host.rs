@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use laplus_core::{Answer, AuditEntry, Host, OpOutput, Prompt, Session};
 
@@ -24,10 +24,11 @@ const PASS_ENV: &[&str] = &[
 
 /// Longest wait for an item's title before a prompt (`op item list` takes
 /// about 1.5 s); past it the prompt shows the ID.
-const TITLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+const TITLE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Decides a [`Prompt`]. The daemon uses [`owner_approver`]; tests use fakes.
-pub type Approver = Box<dyn Fn(&Prompt) -> Answer + Send + Sync>;
+/// Gets the prompt and the time the owner has to answer it.
+pub type Approver = Box<dyn Fn(&Prompt, Duration) -> Answer + Send + Sync>;
 
 pub struct SystemHost {
     cfg: Config,
@@ -87,8 +88,8 @@ impl Host for SystemHost {
             .map_or(0.0, |d| d.as_secs_f64())
     }
 
-    fn ask(&self, prompt: &Prompt) -> Answer {
-        (self.approver)(prompt)
+    fn ask(&self, prompt: &Prompt, within: Duration) -> Answer {
+        (self.approver)(prompt, within)
     }
 
     fn describe(&self, session: &Session) -> String {
@@ -183,19 +184,27 @@ impl Host for SystemHost {
 /// just walked away.
 pub fn owner_approver(cfg: &Config) -> Approver {
     let cfg = cfg.clone();
-    Box::new(move |prompt: &Prompt| {
+    Box::new(move |prompt: &Prompt, within: Duration| {
+        let deadline = Instant::now() + within;
         if macos::owner_away() {
-            return away::ask(prompt, &cfg.away_approver, cfg.away_timeout);
+            return away::ask(prompt, &cfg.away_approver, cfg.away_timeout.min(within));
         }
-        match touchid(prompt, cfg.touchid_timeout) {
-            None => away::ask(prompt, &cfg.away_approver, cfg.away_timeout),
-            Some(answer) => answer,
+        if let Some(answer) = touchid(prompt, cfg.touchid_timeout.min(within)) {
+            return answer;
         }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left < MIN_AWAY_TIME {
+            return Answer::no(format!("no answer within {}s", within.as_secs()));
+        }
+        away::ask(prompt, &cfg.away_approver, cfg.away_timeout.min(left))
     })
 }
 
+/// Less time than this left after Touch ID: not worth a phone request.
+const MIN_AWAY_TIME: Duration = Duration::from_secs(10);
+
 /// The Touch ID dialog, run as a child. `None` if nobody answered in time.
-fn touchid(prompt: &Prompt, timeout: std::time::Duration) -> Option<Answer> {
+fn touchid(prompt: &Prompt, timeout: Duration) -> Option<Answer> {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {

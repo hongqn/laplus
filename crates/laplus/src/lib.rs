@@ -9,6 +9,7 @@ pub mod away;
 pub mod child;
 pub mod config;
 pub mod daemon;
+pub mod doctor;
 pub mod host;
 #[allow(unsafe_code)]
 pub mod macos;

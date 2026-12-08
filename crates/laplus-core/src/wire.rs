@@ -78,6 +78,10 @@ pub enum Call {
         /// The command line, for the prompt.
         command: String,
     },
+    /// `laplus doctor`: can the daemon run `op`? Answered by the daemon
+    /// itself, for any caller, with `op whoami`'s exit code and first stderr
+    /// line only (its stdout names the account).
+    Health,
 }
 
 /// The daemon's answer.

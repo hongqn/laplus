@@ -1,0 +1,14 @@
+---
+source: crates/laplus-core/src/gate/tests.rs
+expression: "seen(&asked(&g)[0])"
+---
+--- Touch ID (macOS shows "laplus is trying to" before it) ---
+
+读取 1Password：
+• Dev › DB › password
+• Dev › API › token
+会话：proj · 100
+理由：start the dev server
+命令：op run --env-file .env -- npm start
+--- phone ---
+laplus 读取 Dev › DB › password、Dev › API › token｜proj · 100｜理由 start the dev server

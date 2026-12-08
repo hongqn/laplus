@@ -112,9 +112,12 @@ impl Decision {
     fn meta() -> Self {
         Self::of(Kind::Meta)
     }
+    /// A refusal. Reasons quote the agent's words, so `field=value` words in
+    /// them are masked like a command line.
     fn deny(why: impl Into<String>) -> Self {
+        let words: Vec<String> = why.into().split(' ').map(str::to_owned).collect();
         Self {
-            why: why.into(),
+            why: mask_assignments(&words).join(" "),
             ..Self::of(Kind::Deny)
         }
     }
@@ -561,5 +564,114 @@ mod tests {
             Some("run")
         );
         assert_eq!(subcommand(&v(&[])), None);
+    }
+
+    #[test]
+    fn item_keys_display_as_references() {
+        assert_eq!(ItemKey::new("", "GitHub").to_string(), "op://*/github");
+        assert_eq!(ItemKey::new("Dev", "GitHub").to_string(), "op://dev/github");
+    }
+
+    #[test]
+    fn refusals_say_why() {
+        assert!(
+            c(&["frobnicate"])
+                .why
+                .contains("op frobnicate is not allowed")
+        );
+        assert!(
+            c(&["account", "add"])
+                .why
+                .contains("op account add is not allowed")
+        );
+        assert!(
+            c(&["run", "--", "env"])
+                .why
+                .contains("handled by the laplus shim")
+        );
+    }
+
+    #[test]
+    fn arguments_after_double_dash_are_positional() {
+        let d = c(&["item", "get", "--vault", "V", "--", "GitHub"]);
+        assert_eq!(d.items, vec![key("V", "GitHub")]);
+    }
+
+    /// Found by the property test: a global flag took the subcommand as its
+    /// value and the refusal quoted `field=value` as the command.
+    #[test]
+    fn refusals_mask_assigned_values() {
+        let d = c(&["--format", "read", "password=hunter2"]);
+        assert_eq!(d.kind, Kind::Deny);
+        assert!(!d.why.contains("hunter2"), "{}", d.why);
+    }
+}
+
+/// Kani proofs: exhaustive over every input within the bounds below, where
+/// the property tests only sample. Run with `cargo xtask kani`. Inputs are
+/// drawn from small alphabets that still hit every branch (`=`, `-`, letters
+/// and digits), which keeps the solver fast.
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// A string of exactly `N` bytes, each one of `alphabet`.
+    fn word<const N: usize>(alphabet: &[u8]) -> String {
+        let bytes: [u8; N] = kani::any();
+        kani::assume(bytes.iter().all(|b| alphabet.contains(b)));
+        String::from_utf8(bytes.to_vec()).unwrap_or_default()
+    }
+
+    /// Normalized keys (what `ItemKey::new` produces): lowercase, trimmed.
+    fn key(vault: String, item: String) -> ItemKey {
+        ItemKey { vault, item }
+    }
+
+    /// A grant for an item named by title (short: never an ID) covers a
+    /// request only in its own vault, or in any vault if it had none, and
+    /// a request without a vault only if the grant had none either.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn title_grants_stay_in_their_vault() {
+        let item = word::<2>(b"ab");
+        let (v1, v2) = (word::<1>(b"xy"), word::<1>(b"xy"));
+        let unscoped = key(String::new(), item.clone());
+        let g = key(v1, item.clone());
+        let r = key(v2, item);
+        assert_eq!(g.covers(&r), g.vault == r.vault);
+        assert!(
+            !g.covers(&unscoped),
+            "a vault grant of a title never covers op://*/title"
+        );
+        assert!(unscoped.covers(&r) && unscoped.covers(&g));
+    }
+
+    /// Covering never crosses items.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn grants_never_cover_another_item() {
+        let (a, b) = (word::<2>(b"ab"), word::<2>(b"ab"));
+        let (v1, v2) = (word::<1>(b"x"), word::<1>(b"x"));
+        let (g, r) = (key(v1, a), key(v2, b));
+        if g.covers(&r) {
+            assert_eq!(g.item, r.item);
+        }
+    }
+
+    /// `field=value` comes out as `field=***`: nothing of the value is kept.
+    /// Anything else comes out unchanged.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn masking_keeps_nothing_after_the_equals_sign() {
+        let a = word::<4>(b"a=-");
+        let masked = mask_assignments(std::slice::from_ref(&a));
+        match a.split_once('=') {
+            Some((field, _)) if !a.starts_with('-') && !field.is_empty() => {
+                assert!(masked[0].starts_with(field));
+                assert!(masked[0].ends_with("=***"));
+                assert_eq!(masked[0].len(), field.len() + 4);
+            }
+            _ => assert_eq!(masked[0], a),
+        }
     }
 }

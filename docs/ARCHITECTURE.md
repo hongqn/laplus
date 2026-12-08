@@ -68,6 +68,9 @@ it: the core cannot reach the OS.
   cannot pose as another session. A remote session's `op` runs in `/`, and argv that makes `op` open
   a file (`policy::local_file`) is refused for it.
 - Writes are approved every time and never cached.
+- Every request is answered before the agent's 2-minute call times out: the approval ends within
+  its budget (counted from arrival) and `op` within its timeout. An approved request whose caller
+  has gone (the daemon sees the shim's connection closed) is not run. Model: `spec/Approval.tla`.
 - Resolving values and running a read or write take an `Approval`, which only `Gate::approve`
   makes. `op run` and `op inject` only resolve references the gate approved; the daemon resolves them itself
   with `op read`.
@@ -84,4 +87,13 @@ it: the core cannot reach the OS.
   `gate/tests.rs` against a fake `Host`. Microseconds; this is where new behaviour is pinned down.
 - `crates/laplus/tests/e2e.rs`: the real daemon in a thread, the built binary as `op`, a fake op
   script, a fake approver, and sessions under a compiled `fakeagent`. Guards the shell's wiring.
+- `crates/laplus-core/tests/properties.rs`: proptest properties of the invariants (masking, grant
+  scope, refusals, prompt limits, wire round trip). `gate/snapshots/`: the prompt texts (insta).
+- `cargo xtask mutants`: mutation testing of the core; a surviving mutant is an untested decision.
+- `cargo xtask kani`: Kani proofs (`policy.rs`, `#[cfg(kani)]`), exhaustive within small bounds.
+- `cargo xtask model`: TLC on `spec/Approval.tla`. `Fixed.cfg` (the code's timeouts and the
+  caller check) must hold; `Current.cfg` (before them) must still fail. Its counterexamples are
+  replayed as simulation tests at the end of `gate/tests.rs`.
+- At runtime: `read_refs` re-checks each reference against its `Approval`; `laplus doctor` checks a
+  live install (daemon, `op` inside it, PATH, Homebrew's link, the away approver).
 - Not automated: the real Touch ID dialog and `cargo xtask install`.

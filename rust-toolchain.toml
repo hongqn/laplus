@@ -1,0 +1,5 @@
+# One toolchain for everyone: rustup's `cargo`, `cargo fmt`, `cargo clippy`
+# and tools that call `cargo` themselves (cargo-mutants) all use this one.
+[toolchain]
+channel = "1.96.1"
+components = ["rustfmt", "clippy"]

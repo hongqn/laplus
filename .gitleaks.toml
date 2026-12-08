@@ -1,0 +1,17 @@
+# Secret scanning (pre-commit hook and CI): gitleaks' default rules, plus
+# 1Password item IDs. An ID is not a secret, but a real one names an item in
+# the owner's account and has no place in a public repo; tests use made-up IDs.
+title = "laplus"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "1password-item-id"
+description = "A 1Password item ID (26 lowercase letters and digits). Use a made-up one in tests."
+regex = '''\b[a-z0-9]{26}\b'''
+keywords = []
+
+[[rules.allowlists]]
+description = "Made-up IDs used by the tests"
+regexes = ['''q2zm4ycw7xnkb3hd5tj8vrl6pa''']

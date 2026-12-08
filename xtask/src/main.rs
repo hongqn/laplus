@@ -3,6 +3,13 @@
 //! - `cargo xtask fmt`: format the workspace with this toolchain's rustfmt.
 //! - `cargo xtask verify`: format check, clippy (warnings are errors), all tests.
 //!   The one command that says whether a change is done.
+//! - `cargo xtask hooks`: use the repo's git hooks (`.githooks/pre-commit`:
+//!   gitleaks, then verify).
+//! - `cargo xtask mutants`: mutation testing of laplus-core (cargo-mutants);
+//!   fails if a mutant survives.
+//! - `cargo xtask kani`: Kani proofs in laplus-core (`#[cfg(kani)]`).
+//! - `cargo xtask model`: model-check `spec/Approval.tla` with TLC (needs Java
+//!   and `tla2tools.jar`, see `tla_jar`).
 //! - `cargo xtask install`: verify, build release, install the binary and the
 //!   `op` shim into `~/.local/laplus/bin`, and (re)load the launch agent.
 //! - `cargo xtask install-remote <host>`: install the shim on a Rex host (the
@@ -21,8 +28,15 @@ fn main() -> ExitCode {
         ("fmt", _) => run(&cargo_sub("fmt"), &["fmt", "--all"]),
         ("verify", _) => verify(),
         ("install", _) => install(),
+        ("model", _) => model(),
+        ("hooks", _) => run("git", &["config", "core.hooksPath", ".githooks"]),
+        ("mutants", _) => mutants(),
+        ("kani", _) => kani(),
         ("install-remote", Some(host)) => install_remote(&host),
-        _ => Err("usage: cargo xtask <fmt|verify|install|install-remote HOST>".into()),
+        _ => Err(
+            "usage: cargo xtask <fmt|verify|hooks|mutants|kani|model|install|install-remote HOST>"
+                .into(),
+        ),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -88,6 +102,129 @@ fn verify() -> Result {
     run(&cargo(), &["test", "--workspace", "--quiet"])
 }
 
+/// PATH with this toolchain's `cargo` first, for tools that run `cargo`
+/// themselves (cargo-mutants, cargo-kani); `~/.cargo/bin` may hold another.
+fn toolchain_path() -> String {
+    let cargo_dir = PathBuf::from(cargo())
+        .parent()
+        .map(Path::to_owned)
+        .unwrap_or_default();
+    let home = env::var("HOME").unwrap_or_default();
+    format!(
+        "{}:{home}/.cargo/bin:{}",
+        cargo_dir.display(),
+        env::var("PATH").unwrap_or_default()
+    )
+}
+
+/// Mutation testing of the decision logic. A surviving mutant is a change to
+/// a decision that no test notices: pin it down with a test.
+fn mutants() -> Result {
+    let status = Command::new("cargo")
+        .args([
+            "mutants",
+            "--package",
+            "laplus-core",
+            "--test-package",
+            "laplus-core",
+            "--output",
+        ])
+        .arg(env::temp_dir().join("laplus-mutants"))
+        .env("PATH", toolchain_path())
+        .current_dir(root())
+        .status()
+        .map_err(|e| format!("cargo mutants (cargo install --locked cargo-mutants): {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("mutants survived (or cargo-mutants failed); see the list above".into())
+    }
+}
+
+/// Kani proofs: exhaustive within their bounds, where property tests sample.
+fn kani() -> Result {
+    let status = Command::new("cargo")
+        .args(["kani", "--output-format", "terse"])
+        .env("PATH", toolchain_path())
+        .current_dir(root().join("crates/laplus-core"))
+        .status()
+        .map_err(|e| format!("cargo kani (cargo install --locked kani-verifier): {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("a Kani proof failed".into())
+    }
+}
+
+/// `tla2tools.jar`: `$TLA2TOOLS`, else `~/.local/share/tla/tla2tools.jar`.
+fn tla_jar() -> Result<PathBuf> {
+    let jar = env::var_os("TLA2TOOLS").map_or_else(
+        || {
+            PathBuf::from(env::var("HOME").unwrap_or_default())
+                .join(".local/share/tla/tla2tools.jar")
+        },
+        PathBuf::from,
+    );
+    if jar.is_file() {
+        Ok(jar)
+    } else {
+        Err(format!(
+            "{} not found: download it from https://github.com/tlaplus/tlaplus/releases",
+            jar.display()
+        ))
+    }
+}
+
+/// TLC on the approval model: `Fixed.cfg` (what the code does) must hold, and
+/// `Current.cfg` (laplus before the fix) must still fail, which shows the
+/// model can see the bugs it guards against.
+fn model() -> Result {
+    let jar = tla_jar()?;
+    let spec = root().join("spec");
+    let tlc = |cfg: &str| -> Result<bool> {
+        let meta = env::temp_dir().join(format!("laplus-tlc-{cfg}-{}", std::process::id()));
+        eprintln!("== TLC spec/Approval.tla with {cfg}");
+        let out = Command::new("java")
+            .args(["-XX:+UseParallelGC", "-cp"])
+            .arg(&jar)
+            .args([
+                "tlc2.TLC",
+                "-noGenerateSpecTE",
+                "-workers",
+                "auto",
+                "-config",
+                cfg,
+                "-metadir",
+            ])
+            .arg(&meta)
+            .arg("Approval.tla")
+            .current_dir(&spec)
+            .output()
+            .map_err(|e| format!("java: {e}"))?;
+        let _ = fs::remove_dir_all(&meta);
+        let text = String::from_utf8_lossy(&out.stdout);
+        if text.contains("No error has been found") {
+            return Ok(true);
+        }
+        if text.contains("is violated") {
+            return Ok(false);
+        }
+        Err(format!("TLC failed on {cfg}:\n{text}"))
+    };
+    if !tlc("Fixed.cfg")? {
+        return Err(
+            "spec/Fixed.cfg: an invariant is violated (run TLC by hand for the trace)".into(),
+        );
+    }
+    if tlc("Current.cfg")? {
+        return Err(
+            "spec/Current.cfg no longer finds the old bugs: the model lost its teeth".into(),
+        );
+    }
+    eprintln!("== model: Fixed.cfg holds; Current.cfg still finds the old bugs");
+    Ok(())
+}
+
 fn install() -> Result {
     let home = PathBuf::from(env::var("HOME").map_err(|_| "HOME is not set")?);
     let bin = home.join(".local/laplus/bin");
@@ -151,6 +288,11 @@ fn install() -> Result {
         quiet(Command::new(&laplus).arg("status"))
     })?;
     run(&laplus.to_string_lossy(), &["status"])?;
+    // Installed is not working: say what still needs the owner (1Password
+    // locked or not yet authorizing the new daemon, psycommux down, PATH).
+    if run(&laplus.to_string_lossy(), &["doctor"]).is_err() {
+        eprintln!("\nInstalled, but laplus is not fully working yet: see the ✗ lines above.");
+    }
 
     let path = env::var("PATH").unwrap_or_default();
     if !path.split(':').any(|p| Path::new(p) == bin) {

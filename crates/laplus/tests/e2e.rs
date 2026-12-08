@@ -63,6 +63,7 @@ fn setup(start_daemon: bool) -> Env {
         grant_ttl: Duration::from_secs(3600),
         keepalive: Duration::ZERO,
         op_timeout: Duration::from_secs(30),
+        approval_budget: Duration::from_secs(20),
         touchid_timeout: Duration::from_secs(5),
         away_approver: dir.join("no-approver"),
         away_timeout: Duration::from_secs(5),
@@ -72,7 +73,7 @@ fn setup(start_daemon: bool) -> Env {
     let approve = Arc::new(AtomicBool::new(true));
     if start_daemon {
         let (a, ok) = (Arc::clone(&asked), Arc::clone(&approve));
-        let approver = Box::new(move |p: &Prompt| {
+        let approver = Box::new(move |p: &Prompt, _within: Duration| {
             a.lock().unwrap().push(p.clone());
             if ok.load(Ordering::SeqCst) {
                 Answer::yes()

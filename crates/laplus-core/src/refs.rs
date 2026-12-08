@@ -166,6 +166,14 @@ mod tests {
     }
 
     #[test]
+    fn bare_refs_need_a_word_boundary_and_may_end_the_text() {
+        assert_eq!(template_refs("A=op://V/I/f"), vec!["op://V/I/f"]);
+        assert!(template_refs("_op://V/I/f").is_empty());
+        assert!(template_refs("{op://V/I/f").is_empty());
+        assert!(template_refs("aop://V/I/f").is_empty());
+    }
+
+    #[test]
     fn render_replaces_all_forms() {
         let text = "A={{ op://V/I/a }}\nB=op://V/J/b\nC={{op://V/I/a}}\n";
         let values = BTreeMap::from([

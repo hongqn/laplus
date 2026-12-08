@@ -61,7 +61,7 @@ agent Bash call ── op (laplus via symlink) ──unix socket──> laplus s
 What has to hold for agents to use 1Password while you are out:
 
 - **1Password stays unlocked.** A locked 1Password can only be unlocked at the Mac; every `op` then
-  waits and fails after `LAPLUS_OP_TIMEOUT` (60 s). Settings → Security: turn off "Lock when device
+  waits and fails after `LAPLUS_OP_TIMEOUT` (20 s). Settings → Security: turn off "Lock when device
   locks or sleeps" and set a long idle lock. Unlock it before you leave.
 - **laplus stays authorized.** It runs `op whoami` every 5 minutes so 1Password's CLI authorization
   (10 minutes idle) does not lapse. Its 12-hour cap still applies: authorize (one `op` call at the
@@ -71,7 +71,9 @@ What has to hold for agents to use 1Password while you are out:
   timeout, which must withdraw the request. Contract: `crates/laplus/src/away.rs`. `cargo xtask
   install` puts the psycommux adapter (`adapters/psycommux.sh`) there unless a file exists; it needs
   psycommux running (from a cmux terminal) and the phone subscribed. Check with `laplus check-away`.
-  Approve within `LAPLUS_AWAY_TIMEOUT` (100 s, under an agent's 2-minute Bash timeout).
+  Approve in time: the whole approval of a request (Touch ID up to 60 s, then the phone) ends
+  `LAPLUS_APPROVAL_BUDGET` (90 s) after it arrived, so with `op` (up to 20 s) the agent hears back
+  before its 2-minute Bash timeout. A request approved after the agent gave up is not run.
 - **Agents reach the shim.** `cargo xtask install` also points `/opt/homebrew/bin/op` at laplus, so
   sessions started before the PATH change go through it too. `brew upgrade 1password-cli` undoes
   that link (op then works without laplus); re-run install.
@@ -135,7 +137,7 @@ echo 'export PATH="$HOME/.local/laplus/bin:$PATH"' >> ~/.zshrc
 ```
 
 - One binary, `~/.local/laplus/bin/laplus`; `op` next to it is a symlink to it.
-- Logs: `~/.laplus/laplus.log`; status: `laplus status`.
+- Logs: `~/.laplus/laplus.log`; status: `laplus status`; everything end to end: `laplus doctor`.
 - Drop all grants: `launchctl kickstart -k gui/$(id -u)/local.laplus`.
 - Bypass for one command: `LAPLUS_DISABLE=1 op ...`.
 - Uninstall: `launchctl bootout gui/$(id -u)/local.laplus; rm ~/Library/LaunchAgents/local.laplus.plist; rm -r ~/.local/laplus`, and remove the PATH line.
@@ -151,7 +153,6 @@ rules for coding agents: [AGENTS.md](AGENTS.md).
 
 ## Next
 
-- Do not run an approved write when the agent's call has already given up.
 - Check that the `op whoami` keepalive really keeps the app authorization alive.
 
 ## License

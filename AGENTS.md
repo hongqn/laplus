@@ -3,38 +3,52 @@
 Approval gate between coding agents and the 1Password CLI on macOS. What and
 why: [README.md](README.md). How the code fits together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Commands
+## Checks
 
-- `cargo xtask verify`: fmt check, clippy (`-D warnings`), all tests. Must pass before you call a change done.
-- `cargo xtask fmt`: format. Do not run plain `cargo fmt` / `cargo clippy`: on this machine they resolve
-  to an older rustup toolchain in `~/.cargo/bin`; xtask uses the tools next to the running `cargo`.
-- Fast loops: `cargo test -p laplus-core` (decision logic, <1 s), `cargo test -p laplus --test e2e`
-  (real daemon and shim processes, needs `cc`).
-- Never run in automated checks: `cargo xtask install` (reloads the user's launch agent) or
-  `laplus touchid` (shows a real Touch ID dialog).
+`cargo xtask verify` (fmt, clippy `-D warnings`, all tests) is done-or-not: a change is done when it is
+green. The pre-commit hook runs it after gitleaks; run `cargo xtask hooks` once per clone. `cargo xtask fmt`
+formats.
+
+Tight loops: `cargo test -p laplus-core` (decisions, <1 s), `cargo test -p laplus --test e2e` (real daemon
+and shim processes).
+
+Deeper checks, by what you changed:
+
+- A decision in `laplus-core`: `cargo xtask mutants`. Every surviving mutant is behaviour no test pins
+  down; add the test.
+- `ItemKey::covers` or `mask_assignments`: `cargo xtask kani` (proofs in `policy.rs`).
+- Timeouts, the approval flow, or what happens when a caller goes away: update `spec/Approval.tla`
+  and run `cargo xtask model`.
+- Prompt text: the snapshots in `crates/laplus-core/src/gate/snapshots/` show what the owner sees.
+  Review the diff (`cargo insta review`) as you would a UI change.
+
+`cargo xtask install` reloads the owner's launch agent and `laplus touchid` shows a real Touch ID
+dialog: both are for the owner to run.
+
+## When something goes wrong
+
+Make it go red first. Before fixing a bug, add the check that catches it (test, property, snapshot,
+lint, model), watch it fail, then fix. The checks above exist because each one caught something.
 
 ## Map
 
-- `crates/laplus-core/`: pure logic, no IO, `#![forbid(unsafe_code)]`.
-  `policy.rs` classifies `op` argv · `refs.rs` op:// references and inject templates ·
-  `gate.rs` the request flow over the `Host` trait · `gate/tests.rs` contract tests with a fake host ·
-  `wire.rs` shim↔daemon JSON lines.
-- `crates/laplus/`: macOS shell, one binary. `main.rs` dispatch (named `op` → shim) ·
-  `shim.rs` · `daemon.rs` socket server and keepalive · `host.rs` the real `Host` and Touch ID approver ·
-  `config.rs` env vars · `child.rs` subprocess with timeout · `macos/` the only `unsafe` code
-  (process tree, peer pid, LocalAuthentication).
-- `crates/laplus/tests/e2e.rs`: end-to-end tests. `xtask/`: verify/install. `launchd/`: plist template.
+- `crates/laplus-core/`: every decision, no IO (clippy bans IO here: `crates/laplus-core/clippy.toml`).
+  `policy.rs` classifies `op` argv · `refs.rs` op:// references and templates · `gate.rs` the request
+  flow over the `Host` trait · `gate/tests.rs` contract and simulation tests with a fake host ·
+  `secret.rs` `Secret` · `wire.rs` shim↔daemon JSON lines · `tests/properties.rs` property tests.
+- `crates/laplus/`: the macOS shell, one binary (named `op`, it is the shim). `unsafe` lives only in
+  `macos/`. `doctor.rs` checks a live install end to end.
+- `spec/`: the TLA+ model. `xtask/`: the tasks above. `adapters/`: away approvers.
 
 ## Rules
 
-- A decision (what needs approval, what is refused, what is cached) goes in `laplus-core`, with a test in
-  `policy.rs` or `gate/tests.rs` written first. The shell only does IO.
-- A new effect the gate needs becomes a `Host` method, implemented in `host.rs` and in the fake in
-  `gate/tests.rs`.
-- `unsafe` only in `crates/laplus/src/macos/`, each block with a `// SAFETY:` comment.
-- Security invariants (tests guard them; do not weaken without the owner's say-so):
-  secret values never reach prompts, the audit log or laplus's own logs; writes ask every time and are never
-  cached; only approved references are resolved; when unsure, refuse (deny), never pass.
+- A decision (what needs approval, what is refused, what is cached, how long anything waits) goes in
+  `laplus-core` with its test. A new effect becomes a `Host` method, implemented in `host.rs` and in
+  the fake in `gate/tests.rs`.
+- The security invariants are the owner's: values stay inside `Secret` (shown nowhere, logged nowhere),
+  every read or write runs on an `Approval`, writes ask every time, and anything unclear is refused.
+  The types and tests enforce them; changing those types, the clippy bans or the model's invariants
+  needs the owner's yes.
 - Prompt text is Chinese (the owner reads it); code, comments and docs are English.
-- Update README.md when behaviour visible to the user changes, and docs/ARCHITECTURE.md when a module's job
+- Update README.md when behaviour the user sees changes, and docs/ARCHITECTURE.md when a module's job
   or an invariant changes.

@@ -42,6 +42,13 @@ struct Fake {
     cwds: Mutex<Vec<String>>,
     files: Mutex<BTreeMap<PathBuf, (Vec<u8>, u32)>>,
     audit: Mutex<Vec<AuditEntry>>,
+    /// Time each prompt was given to be answered.
+    within: Mutex<Vec<Duration>>,
+    /// The caller gives up while the owner is being asked.
+    leave_on_ask: Mutex<bool>,
+    left: Mutex<bool>,
+    /// Seconds a title lookup takes.
+    title_secs: Mutex<f64>,
 }
 
 impl Fake {
@@ -54,6 +61,10 @@ impl Fake {
             cwds: Mutex::default(),
             files: Mutex::default(),
             audit: Mutex::default(),
+            within: Mutex::default(),
+            leave_on_ask: Mutex::new(false),
+            left: Mutex::new(false),
+            title_secs: Mutex::new(0.0),
         }
     }
 }
@@ -62,14 +73,19 @@ impl Host for Fake {
     fn now(&self) -> f64 {
         *self.now.lock().unwrap()
     }
-    fn ask(&self, prompt: &Prompt) -> Answer {
+    fn ask(&self, prompt: &Prompt, within: Duration) -> Answer {
         self.asked.lock().unwrap().push(prompt.clone());
+        self.within.lock().unwrap().push(within);
+        if *self.leave_on_ask.lock().unwrap() {
+            *self.left.lock().unwrap() = true;
+        }
         self.answer.lock().unwrap().clone()
     }
     fn describe(&self, s: &Session) -> String {
         format!("proj · {}", s.pid)
     }
     fn item_title(&self, _vault: &str, id: &str) -> Option<String> {
+        *self.now.lock().unwrap() += *self.title_secs.lock().unwrap();
         (id == TITLED_ID).then(|| "Server root".into())
     }
     fn run_op(
@@ -449,11 +465,8 @@ fn prompt_text_shows_command_only_when_it_says_more() {
         "{}",
         asked[0].text(600)
     );
-    assert!(
-        asked[1].text(600).contains("命令：op item edit"),
-        "{}",
-        asked[1].text(600)
-    );
+    let write = asked[1].text(600);
+    assert_eq!(write.matches("op item edit").count(), 1, "{write}");
 }
 
 #[test]
@@ -623,4 +636,214 @@ fn remote_file_paths_are_refused_before_asking() {
     assert!(g.host().ops.lock().unwrap().is_empty());
     let r = op(&g, S1, &["read", "op://V/I/a", "--out-file", "k"]);
     assert_eq!(r.rc, 0, "local callers keep file flags");
+}
+
+/// What the owner sees, for the kinds of request that reach a prompt. Any
+/// change to these texts shows up as a snapshot diff in review.
+fn seen(p: &Prompt) -> String {
+    format!(
+        "--- Touch ID (macOS shows \"laplus is trying to\" before it) ---\n{}\n--- phone ---\n{}\n",
+        p.text(600),
+        p.brief(200)
+    )
+}
+
+#[test]
+fn snapshot_read_by_id_shows_title() {
+    let g = gate();
+    let mut r = req(Call::Op {
+        argv: vec!["read".into(), format!("op://SA/{TITLED_ID}/server")],
+        stdin: None,
+    });
+    r.reason = "deploy the API".into();
+    g.handle(S1, &r);
+    insta::assert_snapshot!(seen(&asked(&g)[0]));
+}
+
+#[test]
+fn snapshot_op_run_lists_items_and_command() {
+    let g = gate();
+    let mut r = req(Call::Resolve {
+        refs: vec!["op://Dev/DB/password".into(), "op://Dev/API/token".into()],
+        command: "op run --env-file .env -- npm start".into(),
+    });
+    r.reason = "start the dev server".into();
+    g.handle(S1, &r);
+    insta::assert_snapshot!(seen(&asked(&g)[0]));
+}
+
+#[test]
+fn snapshot_write_masks_values() {
+    let g = gate();
+    op(
+        &g,
+        S1,
+        &[
+            "item",
+            "edit",
+            "GitHub",
+            "--vault",
+            "Dev",
+            "password=hunter2",
+        ],
+    );
+    let shown = seen(&asked(&g)[0]);
+    assert!(!shown.contains("hunter2"));
+    insta::assert_snapshot!(shown);
+}
+
+// ---- time and callers: the counterexamples of spec/Approval.tla ----------
+
+/// TLC's NoOrphanWrite trace: the caller leaves, the owner approves, the
+/// write must not run (the agent cannot see it, and a retry writes twice).
+#[test]
+fn approved_write_is_dropped_when_the_caller_left() {
+    let g = gate();
+    *g.host().leave_on_ask.lock().unwrap() = true;
+    let r = g.handle_while(
+        S1,
+        &req(Call::Op {
+            argv: vec![
+                "item".into(),
+                "edit".into(),
+                "I".into(),
+                "password=x".into(),
+            ],
+            stdin: None,
+        }),
+        &|| !*g.host().left.lock().unwrap(),
+    );
+    assert_ne!(r.rc, 0);
+    assert!(r.stderr_text().contains("not run"), "{}", r.stderr_text());
+    assert!(g.host().ops.lock().unwrap().is_empty(), "op must not run");
+    let audit = g.host().audit.lock().unwrap();
+    assert_eq!(audit[0].approved, Some(true));
+    assert_eq!(audit[0].abandoned, Some(true));
+}
+
+/// TLC's CallerNeverTimesOut trace: the approval as a whole has a budget
+/// counted from the request's arrival, and the owner gets what is left of it.
+#[test]
+fn approval_gets_what_is_left_of_the_budget() {
+    let g = gate().with_approval_budget(Duration::from_secs(90));
+    *g.host().title_secs.lock().unwrap() = 5.0;
+    op(&g, S1, &["read", &format!("op://SA/{TITLED_ID}/server")]);
+    assert_eq!(
+        *g.host().within.lock().unwrap(),
+        vec![Duration::from_secs(85)]
+    );
+}
+
+#[test]
+fn no_budget_left_denies_without_asking() {
+    let g = gate().with_approval_budget(Duration::from_secs(4));
+    *g.host().title_secs.lock().unwrap() = 5.0;
+    let r = op(&g, S1, &["read", &format!("op://SA/{TITLED_ID}/server")]);
+    assert_ne!(r.rc, 0);
+    assert!(asked(&g).is_empty());
+}
+
+// ---- found by cargo-mutants: behaviour no test pinned down ---------------
+
+#[test]
+fn approval_covers_only_what_it_approved() {
+    let read = Approval::new(Action::Read, &[ItemKey::new("V", "I")]);
+    assert!(read.covers_read(&ItemKey::new("V", "I")));
+    assert!(!read.covers_read(&ItemKey::new("V", "J")));
+    let write = Approval::new(Action::Write, &[ItemKey::new("V", "I")]);
+    assert!(
+        !write.covers_read(&ItemKey::new("V", "I")),
+        "a write approves no read"
+    );
+}
+
+#[test]
+fn audit_records_time_place_and_masked_command() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    op(
+        &g,
+        S1,
+        &["item", "edit", "I", "--vault", "V", "password=hunter2"],
+    );
+    let audit = g.host().audit.lock().unwrap();
+    assert_eq!((audit[0].ts, audit[0].cwd.as_str()), (1000.0, "/w"));
+    assert_eq!(audit[0].command.as_deref(), Some("op read op://V/I/a"));
+    assert_eq!(
+        audit[1].command.as_deref(),
+        Some("op item edit I --vault V password=***")
+    );
+}
+
+#[test]
+fn audit_cuts_long_commands() {
+    let g = gate();
+    let long = "x".repeat(400);
+    op(&g, S1, &["whoami", "--account", &long]);
+    let audit = g.host().audit.lock().unwrap();
+    assert_eq!(audit[0].command.as_ref().unwrap().chars().count(), 300);
+}
+
+#[test]
+fn op_failure_keeps_rc_and_stderr() {
+    let g = gate();
+    let r = op(&g, S1, &["read", "op://V/I/fail"]);
+    assert_eq!(r.rc, 1);
+    assert_eq!(r.stderr_text(), "boom");
+}
+
+#[test]
+fn grant_lives_until_exactly_its_ttl() {
+    let g = gate();
+    *g.host().now.lock().unwrap() = 1e9;
+    op(&g, S1, &["read", "op://V/I/a"]);
+    *g.host().now.lock().unwrap() += TTL.as_secs_f64() - 1.0;
+    op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 1, "still live just before the TTL");
+    *g.host().now.lock().unwrap() += 1.0;
+    op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 2, "expired at the TTL");
+}
+
+#[test]
+fn inject_without_references_approves_nothing() {
+    let g = gate();
+    let r = op_in(&g, S1, &["inject"], Some("plain text"));
+    assert_eq!(out(&r), "plain text");
+    assert!(asked(&g).is_empty());
+    assert_eq!(g.host().audit.lock().unwrap()[0].approved, None);
+}
+
+#[test]
+fn inject_refuses_modes_beyond_permission_bits() {
+    let g = gate();
+    let r = op_in(
+        &g,
+        S1,
+        &["inject", "-o", "out", "--file-mode", "1777"],
+        Some("{{ op://V/I/a }}"),
+    );
+    assert_ne!(r.rc, 0);
+    assert!(
+        r.stderr_text().contains("--file-mode"),
+        "{}",
+        r.stderr_text()
+    );
+}
+
+#[test]
+fn inject_does_not_overwrite_without_force() {
+    let g = gate();
+    let tpl = Some("{{ op://V/I/a }}");
+    assert_eq!(op_in(&g, S1, &["inject", "-o", "out"], tpl).rc, 0);
+    let r = op_in(&g, S1, &["inject", "-o", "out"], tpl);
+    assert!(
+        r.stderr_text().contains("exists (use --force)"),
+        "{}",
+        r.stderr_text()
+    );
+    assert_eq!(
+        op_in(&g, S1, &["inject", "-o", "out", "--force"], tpl).rc,
+        0
+    );
 }

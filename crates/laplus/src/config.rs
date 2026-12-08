@@ -19,19 +19,23 @@ pub struct Config {
     pub grant_ttl: Duration,
     /// Interval of the `op whoami` keepalive; 0 turns it off. `LAPLUS_KEEPALIVE` (seconds).
     pub keepalive: Duration,
-    /// Limit for one `op` run. `LAPLUS_OP_TIMEOUT` (seconds). Kept under an
-    /// agent's 2-minute Bash timeout so the agent gets laplus's message; a
-    /// locked 1Password makes op wait here until someone unlocks it at the Mac.
+    /// Limit for one `op` run. `LAPLUS_OP_TIMEOUT` (seconds). A locked
+    /// 1Password makes op wait here until someone unlocks it at the Mac.
     pub op_timeout: Duration,
-    /// Limit for one approval dialog. `LAPLUS_TOUCHID_TIMEOUT` (seconds).
+    /// The whole approval of one request (title lookup, Touch ID, phone),
+    /// from its arrival. `LAPLUS_APPROVAL_BUDGET` (seconds). Budget plus
+    /// `op_timeout` stays under an agent's 2-minute Bash timeout, so the agent
+    /// always gets laplus's answer (checked in `spec/Approval.tla`).
+    pub approval_budget: Duration,
+    /// Limit for the Touch ID dialog before falling back to the phone.
+    /// `LAPLUS_TOUCHID_TIMEOUT` (seconds).
     pub touchid_timeout: Duration,
     /// The program that asks the owner on their phone while they are away
     /// (see [`crate::away`]). `LAPLUS_AWAY_APPROVER`, default
     /// `~/.local/laplus/bin/away-approver`.
     pub away_approver: PathBuf,
     /// Limit for one approval while away. `LAPLUS_AWAY_TIMEOUT` (seconds).
-    /// Kept under an agent's 2-minute Bash timeout: an approval that outlives
-    /// the agent's call would still run the command (a write!) unseen.
+    /// The approval budget may cut it shorter.
     pub away_timeout: Duration,
     /// This host's name in a remote caller's prompts. `LAPLUS_HOST`, default
     /// the short host name.
@@ -51,8 +55,9 @@ impl Config {
             ),
             grant_ttl: secs("LAPLUS_GRANT_TTL", 12 * 3600),
             keepalive: secs("LAPLUS_KEEPALIVE", 300),
-            op_timeout: secs("LAPLUS_OP_TIMEOUT", 60),
-            touchid_timeout: secs("LAPLUS_TOUCHID_TIMEOUT", 90),
+            op_timeout: secs("LAPLUS_OP_TIMEOUT", 20),
+            approval_budget: secs("LAPLUS_APPROVAL_BUDGET", 90),
+            touchid_timeout: secs("LAPLUS_TOUCHID_TIMEOUT", 60),
             away_approver: var("LAPLUS_AWAY_APPROVER").map_or_else(
                 || home.join(".local/laplus/bin/away-approver"),
                 PathBuf::from,

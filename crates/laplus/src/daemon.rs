@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use laplus_core::wire::{Request, Response};
+use laplus_core::wire::{Call, Request, Response};
 use laplus_core::{Gate, Session};
 
 use crate::config::Config;
@@ -91,17 +91,41 @@ fn serve_one(stream: UnixStream, gate: &Gate<SystemHost>, remote: bool) -> io::R
     }
     let resp = match serde_json::from_str::<Request>(&line) {
         Err(e) => Response::error(2, format!("laplus: bad request: {e}")),
+        Ok(Request {
+            call: Call::Health, ..
+        }) => health(gate),
         Ok(req) => match session_of(req, pid, gate, remote) {
             Err(resp) => resp,
-            Ok((session, req)) => catch_unwind(AssertUnwindSafe(|| gate.handle(session, &req)))
-                .unwrap_or_else(|_| {
-                    Response::error(1, "laplus: internal error (see ~/.laplus/laplus.log)")
-                }),
+            Ok((session, req)) => catch_unwind(AssertUnwindSafe(|| {
+                // The shim closes the connection when its call is cancelled or
+                // times out: an approved write must not run after that.
+                gate.handle_while(session, &req, &|| !macos::peer_closed(&stream))
+            }))
+            .unwrap_or_else(|_| {
+                Response::error(1, "laplus: internal error (see ~/.laplus/laplus.log)")
+            }),
         },
     };
     let mut out = serde_json::to_vec(&resp).map_err(io::Error::other)?;
     out.push(b'\n');
     (&stream).write_all(&out)
+}
+
+/// Answer `laplus doctor`: run `op whoami` the way every request runs op.
+/// Only the exit code and the first stderr line go back: whoami's stdout names
+/// the account, and doctor may run outside any agent session.
+fn health(gate: &Gate<SystemHost>) -> Response {
+    let out = gate.keepalive(|s| s.is_remote() || macos::procs::alive(s));
+    let first = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    Response {
+        rc: out.rc,
+        stderr: first.into_bytes(),
+        ..Response::ok()
+    }
 }
 
 /// The caller's session: from the peer pid on the local socket, from the
@@ -150,10 +174,10 @@ pub fn main(cfg: Config) -> io::Result<()> {
     let remote = Server::bind_remote(&cfg.remote_socket())?;
     let keepalive = cfg.keepalive;
     let approver = host::owner_approver(&cfg);
-    let gate = Arc::new(Gate::new(
-        SystemHost::new(cfg.clone(), approver),
-        cfg.grant_ttl,
-    ));
+    let gate = Arc::new(
+        Gate::new(SystemHost::new(cfg.clone(), approver), cfg.grant_ttl)
+            .with_approval_budget(cfg.approval_budget),
+    );
     if !keepalive.is_zero() {
         let gate = Arc::clone(&gate);
         thread::spawn(move || {

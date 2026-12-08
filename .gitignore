@@ -1,1 +1,4 @@
 /target/
+# TLC counterexample traces and state
+/spec/*_TTrace_*
+/spec/states/

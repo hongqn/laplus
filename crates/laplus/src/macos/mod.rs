@@ -27,6 +27,25 @@ pub fn peer_pid(stream: &UnixStream) -> Option<u32> {
     (rc == 0 && pid > 0).then_some(pid as u32)
 }
 
+/// Whether the other end of `stream` has closed it: the caller gave up (its
+/// call was cancelled or timed out). Looks without consuming anything.
+pub fn peer_closed(stream: &UnixStream) -> bool {
+    let mut byte = 0u8;
+    // SAFETY: valid fd; `byte` is a writable 1-byte buffer; MSG_PEEK leaves the
+    // data in the socket and MSG_DONTWAIT keeps the call from blocking.
+    let n = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            (&raw mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    // 0: orderly close. -1 with EAGAIN: open, nothing to read. Other errors
+    // (e.g. ECONNRESET) also mean nobody is listening any more.
+    n == 0 || (n < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock)
+}
+
 /// Make this process a session leader, so 1Password sees one stable session
 /// for every `op` the daemon runs. No-op if it already is one.
 pub fn become_session_leader() {
@@ -165,7 +184,26 @@ pub fn screen_locked() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
     use super::*;
+
+    #[test]
+    fn sees_when_the_peer_closes() {
+        let (a, b) = UnixStream::pair().unwrap();
+        assert!(!peer_closed(&a), "open, nothing sent");
+        (&b).write_all(b"x").unwrap();
+        assert!(!peer_closed(&a), "open, data waiting");
+        drop(b);
+        assert!(
+            peer_closed(&a) || {
+                // data still queued: read it, then the close shows
+                let mut buf = [0u8; 1];
+                (&a).read_exact(&mut buf).unwrap();
+                peer_closed(&a)
+            }
+        );
+    }
 
     #[test]
     fn parses_hid_idle_time() {

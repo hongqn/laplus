@@ -1,0 +1,6 @@
+# cargo-mutants (`cargo xtask mutants`): every surviving mutant is a decision
+# no test pins down. Excluded: mutants that cannot change behaviour.
+exclude_re = [
+    # `Response::ok()` is `Default::default()`.
+    "replace Response::ok -> Self with Default::default\\(\\)",
+]

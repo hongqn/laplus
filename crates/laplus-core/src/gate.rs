@@ -102,7 +102,8 @@ impl Prompt {
         if !self.reason.is_empty() {
             lines.push(format!("理由：{}", self.reason));
         }
-        if !self.command_is_plain_read() {
+        // A write's target is its (masked) command line: do not repeat it.
+        if !self.command_is_plain_read() && !self.targets.contains(&self.command) {
             lines.push(format!("命令：{}", self.command));
         }
         let text = lines.join("\n");
@@ -186,6 +187,9 @@ pub struct AuditEntry {
     pub command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approved: Option<bool>,
+    /// Approved, but the caller had gone, so it was not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abandoned: Option<bool>,
     pub rc: i32,
 }
 
@@ -196,8 +200,9 @@ pub struct AuditEntry {
 pub trait Host: Send + Sync {
     /// Seconds since the Unix epoch.
     fn now(&self) -> f64;
-    /// Ask the owner. Blocks until answered. The gate never asks twice at once.
-    fn ask(&self, prompt: &Prompt) -> Answer;
+    /// Ask the owner, giving them at most `within` to answer. Blocks until
+    /// answered or out of time. The gate never asks twice at once.
+    fn ask(&self, prompt: &Prompt, within: Duration) -> Answer;
     /// Short label for a session in prompts, e.g. `laplus · 42e457c0`.
     fn describe(&self, session: &Session) -> String;
     /// The title of the item with ID `id` (in `vault`, if not empty), so a
@@ -235,6 +240,10 @@ struct Ctx<'a> {
     cwd: &'a str,
     reason: &'a str,
     env: &'a BTreeMap<String, String>,
+    /// When the request arrived (`Host::now`).
+    arrived: f64,
+    /// Whether the caller still waits for the answer.
+    waiting: &'a dyn Fn() -> bool,
 }
 
 /// Proof that the owner approved a request, or that live grants cover it.
@@ -261,11 +270,16 @@ impl Approval {
     }
 }
 
+/// See [`Gate::with_approval_budget`].
+pub const DEFAULT_APPROVAL_BUDGET: Duration = Duration::from_secs(90);
+
 /// Holds the grants and runs every request. Share it between threads by reference.
 #[derive(Debug)]
 pub struct Gate<H> {
     host: H,
     grant_ttl: f64,
+    /// Seconds from a request's arrival by which the approval must be over.
+    approval_budget: f64,
     grants: Mutex<HashMap<Session, HashMap<ItemKey, f64>>>,
     /// Serializes prompts: one dialog at a time, and a second request for the
     /// same item waits for the first answer instead of prompting again.
@@ -282,6 +296,7 @@ impl<H: Host> Gate<H> {
         Self {
             host,
             grant_ttl: grant_ttl.as_secs_f64(),
+            approval_budget: DEFAULT_APPROVAL_BUDGET.as_secs_f64(),
             grants: Mutex::default(),
             asking: Mutex::default(),
             last_op: Mutex::new(0.0),
@@ -293,8 +308,31 @@ impl<H: Host> Gate<H> {
     }
 
     /// Handle one request from `session`. Always answers, and always audits.
+    /// The time the whole approval of one request may take, counted from its
+    /// arrival (title lookups, Touch ID, the phone). Together with the `op`
+    /// timeout it must stay under the agent's own timeout: see
+    /// `spec/Approval.tla`.
+    pub fn with_approval_budget(mut self, budget: Duration) -> Self {
+        self.approval_budget = budget.as_secs_f64();
+        self
+    }
+
+    /// [`Gate::handle_while`] for a caller that always waits.
     pub fn handle(&self, session: Session, req: &Request) -> Response {
+        self.handle_while(session, req, &|| true)
+    }
+
+    /// Run one request. `waiting` tells whether the caller still waits for
+    /// the answer; an approved request whose caller has gone is not run.
+    pub fn handle_while(
+        &self,
+        session: Session,
+        req: &Request,
+        waiting: &dyn Fn() -> bool,
+    ) -> Response {
         let ctx = Ctx {
+            arrived: self.host.now(),
+            waiting,
             label: req.origin.as_ref().map_or("", |o| o.label.as_str()),
             session,
             cwd: &req.cwd,
@@ -317,6 +355,10 @@ impl<H: Host> Gate<H> {
             Call::Op { argv, stdin } => {
                 entry.call = "op";
                 self.op(&ctx, argv, stdin.as_deref(), &mut entry)
+            }
+            Call::Health => {
+                entry.call = "health";
+                Response::error(2, "laplus: health is answered by the daemon")
             }
         };
         entry.rc = resp.rc;
@@ -419,7 +461,7 @@ impl<H: Host> Gate<H> {
                     vec![d.label.clone()]
                 };
                 match self.approve(ctx, action, &d.items, targets, &command, entry) {
-                    Ok(approval) => self.run_approved(ctx, &approval, argv, stdin).into(),
+                    Ok(approval) => self.run_approved(ctx, &approval, argv, stdin, entry),
                     Err(why) => Response::error(1, format!("laplus: denied: {why}")),
                 }
             }
@@ -545,7 +587,12 @@ impl<H: Host> Gate<H> {
                 .unwrap_or_default(),
             surface: ctx.env.get("CMUX_SURFACE_ID").cloned().unwrap_or_default(),
         };
-        let answer = self.host.ask(&prompt);
+        let left = self.approval_budget - (self.host.now() - ctx.arrived);
+        if left <= 0.0 {
+            entry.approved = Some(false);
+            return Err("no time left to ask the owner before the call times out".into());
+        }
+        let answer = self.host.ask(&prompt, Duration::from_secs_f64(left));
         entry.approved = Some(answer.ok);
         if !answer.ok {
             return Err(answer.why);
@@ -599,15 +646,24 @@ impl<H: Host> Gate<H> {
         self.run_op(ctx, argv, stdin)
     }
 
-    /// Run an approved read or write.
+    /// Run an approved read or write, unless the caller has gone meanwhile:
+    /// it would not see the result, and a retry would write twice.
     fn run_approved(
         &self,
         ctx: &Ctx<'_>,
         _approval: &Approval,
         argv: &[String],
         stdin: Option<&[u8]>,
-    ) -> OpOutput {
-        self.run_op(ctx, argv, stdin)
+        entry: &mut AuditEntry,
+    ) -> Response {
+        if !(ctx.waiting)() {
+            entry.abandoned = Some(true);
+            return Response::error(
+                1,
+                "laplus: approved, but the call had ended; not run (run it again)",
+            );
+        }
+        self.run_op(ctx, argv, stdin).into()
     }
 
     fn run_op(&self, ctx: &Ctx<'_>, argv: &[String], stdin: Option<&[u8]>) -> OpOutput {

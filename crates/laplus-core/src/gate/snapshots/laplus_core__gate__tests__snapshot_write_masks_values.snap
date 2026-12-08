@@ -1,0 +1,11 @@
+---
+source: crates/laplus-core/src/gate/tests.rs
+expression: shown
+---
+--- Touch ID (macOS shows "laplus is trying to" before it) ---
+
+修改 1Password：
+• op item edit GitHub --vault Dev password=***
+会话：proj · 100
+--- phone ---
+laplus 修改 op item edit GitHub --vault Dev password=***｜proj · 100

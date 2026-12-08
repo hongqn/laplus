@@ -19,8 +19,13 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext"] }
 block2 = "0.6"
+# Tests only.
+proptest = "1"
+insta = "1"
 
 [workspace.lints.rust]
+# `cfg(kani)`: Kani proofs (`cargo xtask kani`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
 
