@@ -66,6 +66,7 @@ fn setup(start_daemon: bool) -> Env {
         touchid_timeout: Duration::from_secs(5),
         phone_socket: dir.join("no-psycommux.sock"),
         phone_timeout: Duration::from_secs(5),
+        host_name: "mac".into(),
     };
     let asked = Arc::new(Mutex::new(vec![]));
     let approve = Arc::new(AtomicBool::new(true));
@@ -80,10 +81,13 @@ fn setup(start_daemon: bool) -> Env {
             }
         });
         let server = Server::bind(&cfg.socket()).unwrap();
+        let remote = Server::bind_remote(&cfg.remote_socket()).unwrap();
         let gate = Arc::new(Gate::new(
             SystemHost::new(cfg.clone(), approver),
             cfg.grant_ttl,
         ));
+        let g = Arc::clone(&gate);
+        thread::spawn(move || remote.run(g));
         thread::spawn(move || server.run(gate));
     }
     Env {
@@ -152,6 +156,23 @@ impl Env {
     fn session_with(&self, script: &str, vars: &[(&str, &str)]) -> Output {
         let mut c = self.cmd(&self.dir.join("fakeagent"));
         c.args(["-c", script]).envs(vars.iter().copied());
+        c.output().unwrap()
+    }
+
+    /// Like [`Self::session`], but as on another host ("studio"): a state
+    /// directory without a daemon, whose `upstream.sock` leads to the daemon's
+    /// remote socket (a symlink stands in for the Rex forward).
+    fn remote_session(&self, script: &str) -> Output {
+        let rstate = self.dir.join("rstate");
+        if !rstate.exists() {
+            fs::create_dir_all(&rstate).unwrap();
+            std::os::unix::fs::symlink(self.cfg.remote_socket(), rstate.join("upstream.sock"))
+                .unwrap();
+        }
+        let mut c = self.cmd(&self.dir.join("fakeagent"));
+        c.args(["-c", script])
+            .env("LAPLUS_STATE_DIR", &rstate)
+            .env("LAPLUS_HOST", "studio");
         c.output().unwrap()
     }
 
@@ -289,5 +310,96 @@ fn disable_switch_bypasses_laplus() {
     let e = setup(true);
     let r = e.session_with("op read op://V/I/a", &[("LAPLUS_DISABLE", "1")]);
     assert_eq!(stdout(&r), "VALUE[op://V/I/a]");
+    assert!(e.asked().is_empty());
+}
+
+#[test]
+fn remote_session_goes_to_the_macs_daemon_under_its_own_name() {
+    let e = setup(true);
+    let r = e.remote_session("op read op://V/I/a; echo; op read op://V/I/a");
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "VALUE[op://V/I/a]\nVALUE[op://V/I/a]");
+    assert_eq!(e.asked().len(), 1);
+    let session = &e.asked()[0].session;
+    assert!(session.starts_with("studio · "), "{session}");
+    let log = fs::read_to_string(e.cfg.audit_log()).unwrap();
+    assert!(log.contains(r#""session":"studio:"#), "{log}");
+}
+
+#[test]
+fn remote_run_and_inject_use_files_of_the_remote_host() {
+    let e = setup(true);
+    fs::write(e.dir.join("app.env"), "K=op://V/I/k\n").unwrap();
+    fs::write(e.dir.join("tpl"), "X={{ op://V/I/a }}\n").unwrap();
+    let r = e.remote_session(
+        r#"op run --env-file app.env -- sh -c 'printf "%s" "$K"' && op inject -i tpl -o out.env"#,
+    );
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "VALUE[op://V/I/k]");
+    assert_eq!(
+        fs::read_to_string(e.dir.join("out.env")).unwrap(),
+        "X=VALUE[op://V/I/a]\n"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(e.dir.join("out.env"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let r = e.remote_session("op inject -i tpl -o out.env");
+    assert_eq!(r.status.code(), Some(1), "no clobbering without --force");
+    assert!(stderr(&r).contains("exists"), "{}", stderr(&r));
+}
+
+#[test]
+fn remote_file_flags_are_refused() {
+    let e = setup(true);
+    let r = e.remote_session("op read op://V/I/a --out-file key");
+    assert_eq!(r.status.code(), Some(1));
+    assert!(stderr(&r).contains("names a file"), "{}", stderr(&r));
+    assert!(e.asked().is_empty());
+}
+
+#[test]
+fn remote_without_the_macs_daemon_fails_instead_of_running_op_here() {
+    let e = setup(false);
+    let rstate = e.dir.join("rstate");
+    fs::create_dir_all(&rstate).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(rstate.join("upstream.sock")).unwrap());
+    let r = e.remote_session("op read op://V/I/a");
+    assert_eq!(r.status.code(), Some(1));
+    assert!(!stdout(&r).contains("VALUE"), "{}", stdout(&r));
+    assert!(stderr(&r).contains("rex forward"), "{}", stderr(&r));
+}
+
+#[test]
+fn remote_outside_an_agent_session_is_refused() {
+    let e = setup(true);
+    let rstate = e.dir.join("rstate");
+    fs::create_dir_all(&rstate).unwrap();
+    std::os::unix::fs::symlink(e.cfg.remote_socket(), rstate.join("upstream.sock")).unwrap();
+    let r = e
+        .cmd(&e.dir.join("bin/op"))
+        .args(["read", "op://V/I/a"])
+        .env("LAPLUS_STATE_DIR", &rstate)
+        .output()
+        .unwrap();
+    assert_eq!(r.status.code(), Some(1));
+    assert!(!stdout(&r).contains("VALUE"));
+}
+
+#[test]
+fn local_socket_refuses_a_claimed_origin() {
+    use std::io::{BufRead, BufReader, Write};
+    let e = setup(true);
+    let mut s = std::os::unix::net::UnixStream::connect(e.cfg.socket()).unwrap();
+    s.write_all(
+        br#"{"cwd":"/","type":"op","argv":["read","op://V/I/a"],"origin":{"host":"x","pid":1,"start_us":1,"label":"l"}}"#,
+    )
+    .unwrap();
+    s.write_all(b"\n").unwrap();
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).unwrap();
+    assert!(line.contains(r#""rc":2"#), "{line}");
     assert!(e.asked().is_empty());
 }

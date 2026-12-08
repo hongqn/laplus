@@ -94,6 +94,19 @@ pub fn own_pid() -> u32 {
     std::process::id()
 }
 
+/// This host's name up to the first dot (`gethostname`), or `localhost`.
+pub fn short_host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer is writable for its full length, which is passed.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let name = String::from_utf8_lossy(&buf[..end]);
+    match name.split('.').next() {
+        Some(short) if rc == 0 && !short.is_empty() => short.to_owned(),
+        _ => "localhost".into(),
+    }
+}
+
 /// Nobody touched keyboard or mouse for this long: the owner is away.
 /// The same rule psycommux uses to decide when to push to the phone.
 pub const AWAY_IDLE: Duration = Duration::from_secs(120);

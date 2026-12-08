@@ -76,6 +76,32 @@ What has to hold for agents to use 1Password while you are out:
   12-hour cap or a daemon restart): macOS Screen Sharing on, reached from the phone with a VNC
   client over Tailscale. In 1Password's dialog choose the password instead of Touch ID.
 
+## Agents on another Mac
+
+Agents can run on another Mac (e.g. a Mac Studio reached with Rex) while
+1Password and the approvals stay on this one. There, `op` is the same shim; it
+finds its `claude` session locally and sends the request, naming that session,
+through `~/.laplus/upstream.sock`: a Rex forward of this Mac's
+`~/.laplus/remote.sock`. The gate is unchanged: Touch ID here, the phone when
+you are away. Prompts name the host (`macstudio · symphony · 42e457c0`), and a
+remote session never shares grants with a local one.
+
+- On the remote host there is no daemon and no 1Password; the shim never falls
+  back to a local `op`. With the forward down, `op` there fails.
+- `op` runs here, so a path in a remote command would name a file here: `--out-file`,
+  `--in-file`, `--template` and `document create/edit` are refused from a remote
+  host. `op inject -i/-o` and `op run --env-file` work: the shim reads and
+  writes those files on its own host.
+- This Mac has to be awake and online, with the forward up.
+
+```sh
+cargo xtask install-remote studio   # shim on the Rex host `studio`, forward agent here
+```
+
+It installs `~/.local/laplus/bin/laplus` there with `op` links in that directory
+and in `~/.local/bin`, and the launch agent `local.laplus.forward.studio` here
+(`rex -S studio forward new -R …`, log `~/.laplus/forward-studio.log`).
+
 ## Limits
 
 - Once a session is approved for an item, anything that session runs can read
@@ -87,6 +113,9 @@ What has to hold for agents to use 1Password while you are out:
   1Password's own prompt, as before laplus.
 - 1Password locking (auto-lock, currently 60 min) revokes laplus's authorization;
   the next call shows 1Password's own prompt again.
+- A remote session is the one its host's shim names. The daemon cannot check
+  that claim, so anything running as you on the remote host can use that
+  host's grants (until they expire; a remote session's end is not seen here).
 
 ## Install
 

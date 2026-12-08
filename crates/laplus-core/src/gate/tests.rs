@@ -13,11 +13,21 @@ const TTL: Duration = Duration::from_secs(3600);
 const S1: Session = Session {
     pid: 100,
     start_us: 1,
+    host: String::new(),
 };
 const S2: Session = Session {
     pid: 200,
     start_us: 2,
+    host: String::new(),
 };
+
+/// S1's pid and start time, on another host.
+fn remote(host: &str) -> Session {
+    Session {
+        host: host.into(),
+        ..S1
+    }
+}
 
 /// Fake `op`: `read` prints `VALUE[<ref>]` (fails for refs containing "fail"),
 /// `vault ...` prints `VAULTS`, anything else `OP <args>`.
@@ -26,6 +36,7 @@ struct Fake {
     answer: Mutex<Answer>,
     asked: Mutex<Vec<Prompt>>,
     ops: Mutex<Vec<Vec<String>>>,
+    cwds: Mutex<Vec<String>>,
     files: Mutex<BTreeMap<PathBuf, (Vec<u8>, u32)>>,
     audit: Mutex<Vec<AuditEntry>>,
 }
@@ -37,6 +48,7 @@ impl Fake {
             answer: Mutex::new(Answer::yes()),
             asked: Mutex::default(),
             ops: Mutex::default(),
+            cwds: Mutex::default(),
             files: Mutex::default(),
             audit: Mutex::default(),
         }
@@ -57,11 +69,12 @@ impl Host for Fake {
     fn run_op(
         &self,
         argv: &[String],
-        _cwd: &str,
+        cwd: &str,
         _stdin: Option<&[u8]>,
         _env: &BTreeMap<String, String>,
     ) -> OpOutput {
         self.ops.lock().unwrap().push(argv.to_vec());
+        self.cwds.lock().unwrap().push(cwd.to_owned());
         let last = argv.last().cloned().unwrap_or_default();
         match argv.first().map(String::as_str) {
             Some("read") if last.contains("fail") => OpOutput {
@@ -118,6 +131,7 @@ fn req(call: Call) -> Request {
         cwd: "/w".into(),
         reason: String::new(),
         env: BTreeMap::new(),
+        origin: None,
         call,
     }
 }
@@ -518,4 +532,65 @@ fn every_request_is_audited_without_values() {
         !json.contains("VALUE[") && !json.contains("hunter2"),
         "{json}"
     );
+}
+
+fn remote_op(g: &Gate<Fake>, host: &str, argv: &[&str]) -> Response {
+    let mut r = req(Call::Op {
+        argv: argv.iter().map(|a| (*a).to_owned()).collect(),
+        stdin: None,
+    });
+    r.origin = Some(crate::wire::Origin {
+        host: host.into(),
+        pid: S1.pid,
+        start_us: S1.start_us,
+        label: "symphony · 42e457c0".into(),
+    });
+    g.handle(remote(host), &r)
+}
+
+#[test]
+fn remote_sessions_never_share_grants_with_local_or_other_hosts() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    remote_op(&g, "macstudio", &["read", "op://V/I/a"]);
+    remote_op(&g, "other", &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 3, "same pid and start time on three hosts");
+    remote_op(&g, "macstudio", &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g).len(), 3, "a remote session keeps its own grant");
+}
+
+#[test]
+fn remote_prompt_names_the_host_and_its_label() {
+    let g = gate();
+    remote_op(&g, "macstudio", &["read", "op://V/I/a"]);
+    assert_eq!(asked(&g)[0].session, "macstudio · symphony · 42e457c0");
+    let audit = g.host().audit.lock().unwrap();
+    assert_eq!(audit[0].session, "macstudio:100@1");
+}
+
+#[test]
+fn remote_op_runs_outside_the_callers_directory() {
+    let g = gate();
+    remote_op(&g, "macstudio", &["vault", "list"]);
+    op(&g, S1, &["vault", "list"]);
+    assert_eq!(*g.host().cwds.lock().unwrap(), vec!["/", "/w"]);
+}
+
+#[test]
+fn remote_file_paths_are_refused_before_asking() {
+    let g = gate();
+    for argv in [
+        &["read", "op://V/I/a", "--out-file", "k"][..],
+        &["inject", "-i", "t.env"],
+        &["document", "create", "cert.pem"],
+        &["item", "create", "--template", "t.json"],
+    ] {
+        let r = remote_op(&g, "macstudio", argv);
+        assert_eq!(r.rc, 1, "{argv:?}");
+        assert!(r.stderr_text().contains("macstudio"), "{}", r.stderr_text());
+    }
+    assert!(asked(&g).is_empty());
+    assert!(g.host().ops.lock().unwrap().is_empty());
+    let r = op(&g, S1, &["read", "op://V/I/a", "--out-file", "k"]);
+    assert_eq!(r.rc, 0, "local callers keep file flags");
 }

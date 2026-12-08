@@ -16,8 +16,48 @@ pub struct Request {
     /// The caller's `OP_*` variables; the daemon passes on only a safe subset.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// The caller's session on another host, set by a shim there. The daemon
+    /// accepts it only on its remote socket; locally it finds the session itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
     #[serde(flatten)]
     pub call: Call,
+}
+
+/// An agent session on another host, as that host's shim found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// Short host name, e.g. `macstudio`.
+    pub host: String,
+    pub pid: u32,
+    pub start_us: u64,
+    /// The session's label there (`<cwd basename> · <session id>`).
+    pub label: String,
+}
+
+impl Origin {
+    /// Longest label kept; the rest is cut.
+    pub const MAX_LABEL: usize = 80;
+
+    /// Check the fields that end up in prompts: a host name of letters, digits,
+    /// `-` and `.`, and a label without control characters (cut to
+    /// [`Self::MAX_LABEL`]). `Err` says what is wrong.
+    pub fn checked(mut self) -> Result<Self, String> {
+        let host_ok = !self.host.is_empty()
+            && self.host.len() <= 64
+            && self
+                .host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+        if !host_ok {
+            return Err(format!("bad host name {:?}", self.host));
+        }
+        if self.label.chars().any(char::is_control) {
+            return Err("label has control characters".into());
+        }
+        self.label = self.label.chars().take(Self::MAX_LABEL).collect();
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +151,7 @@ mod tests {
             cwd: "/tmp".into(),
             reason: "why".into(),
             env: BTreeMap::new(),
+            origin: None,
             call: Call::Op {
                 argv: vec!["inject".into()],
                 stdin: Some(b"x\0".to_vec()),
@@ -118,7 +159,39 @@ mod tests {
         };
         let line = serde_json::to_string(&req).unwrap();
         assert!(line.contains(r#""type":"op""#), "{line}");
+        assert!(!line.contains("origin"), "{line}");
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), req);
+    }
+
+    #[test]
+    fn origin_round_trips() {
+        let r: Request = serde_json::from_str(
+            r#"{"cwd":"/","type":"op","argv":["whoami"],
+                "origin":{"host":"macstudio","pid":7,"start_us":9,"label":"p · ab"}}"#,
+        )
+        .unwrap();
+        let o = r.origin.unwrap();
+        assert_eq!((o.host.as_str(), o.pid, o.start_us), ("macstudio", 7, 9));
+    }
+
+    #[test]
+    fn origin_checks_what_reaches_prompts() {
+        let o = |host: &str, label: &str| Origin {
+            host: host.into(),
+            pid: 1,
+            start_us: 1,
+            label: label.into(),
+        };
+        assert!(
+            o("macstudio.local", "symphony · 42e457c0")
+                .checked()
+                .is_ok()
+        );
+        assert!(o("", "x").checked().is_err());
+        assert!(o("a b", "x").checked().is_err());
+        assert!(o("h", "two\nlines").checked().is_err());
+        let long = o("h", &"x".repeat(200)).checked().unwrap();
+        assert_eq!(long.label.chars().count(), Origin::MAX_LABEL);
     }
 
     #[test]

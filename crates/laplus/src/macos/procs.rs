@@ -137,7 +137,11 @@ pub fn find_session(pid: u32, agent_names: &[String]) -> Option<Session> {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if agent_names.contains(&base) {
-                return Some(Session { pid, start_us });
+                return Some(Session {
+                    pid,
+                    start_us,
+                    host: String::new(),
+                });
             }
         }
         pid = ppid;
@@ -188,11 +192,13 @@ mod tests {
         let (_, start) = bsd_info(me).unwrap();
         assert!(alive(&Session {
             pid: me,
-            start_us: start
+            start_us: start,
+            host: String::new(),
         }));
         assert!(!alive(&Session {
             pid: me,
-            start_us: start + 1
+            start_us: start + 1,
+            host: String::new(),
         }));
     }
 

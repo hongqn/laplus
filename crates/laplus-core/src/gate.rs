@@ -15,16 +15,29 @@ use crate::refs;
 use crate::wire::{Call, Request, Response};
 
 /// An agent session: the nearest agent process above the caller, identified by
-/// pid and start time so a reused pid is a different session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// pid and start time so a reused pid is a different session, and by host: a
+/// session on another host (reached through the daemon's remote socket) never
+/// shares grants with a local one or one on a third host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Session {
     pub pid: u32,
     /// Process start time, microseconds since the Unix epoch.
     pub start_us: u64,
+    /// The host the session runs on; empty for this Mac.
+    pub host: String,
+}
+
+impl Session {
+    pub fn is_remote(&self) -> bool {
+        !self.host.is_empty()
+    }
 }
 
 impl fmt::Display for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_remote() {
+            write!(f, "{}:", self.host)?;
+        }
         write!(f, "{}@{}", self.pid, self.start_us)
     }
 }
@@ -192,6 +205,8 @@ pub trait Host: Send + Sync {
 /// Request context shared by the steps of one request.
 struct Ctx<'a> {
     session: Session,
+    /// The session's label from its own host, for a remote session.
+    label: &'a str,
     cwd: &'a str,
     reason: &'a str,
     env: &'a BTreeMap<String, String>,
@@ -231,6 +246,7 @@ impl<H: Host> Gate<H> {
     /// Handle one request from `session`. Always answers, and always audits.
     pub fn handle(&self, session: Session, req: &Request) -> Response {
         let ctx = Ctx {
+            label: req.origin.as_ref().map_or("", |o| o.label.as_str()),
             session,
             cwd: &req.cwd,
             reason: &req.reason,
@@ -238,7 +254,7 @@ impl<H: Host> Gate<H> {
         };
         let mut entry = AuditEntry {
             ts: self.host.now(),
-            session: session.to_string(),
+            session: ctx.session.to_string(),
             cwd: req.cwd.clone(),
             ..AuditEntry::default()
         };
@@ -325,6 +341,18 @@ impl<H: Host> Gate<H> {
             truncate(&command, 300)
         });
 
+        if ctx.session.is_remote()
+            && let Some(what) = policy::local_file(argv)
+        {
+            return Response::error(
+                1,
+                format!(
+                    "laplus: refused: {what} names a file, and op runs on the Mac, not on {}; \
+                     use stdin/stdout instead",
+                    ctx.session.host
+                ),
+            );
+        }
         match d.kind {
             Kind::Deny => Response::error(1, format!("laplus: refused: {}", d.why)),
             Kind::Meta => self.run_op(ctx, argv, stdin).into(),
@@ -428,7 +456,7 @@ impl<H: Host> Gate<H> {
         let (targets, to_grant) = match action {
             Action::Write => (targets, vec![]),
             Action::Read => {
-                let missing = self.missing(ctx.session, items);
+                let missing = self.missing(&ctx.session, items);
                 if missing.is_empty() {
                     entry.approved = Some(true);
                     return Ok(());
@@ -449,7 +477,11 @@ impl<H: Host> Gate<H> {
         let prompt = Prompt {
             action,
             targets,
-            session: self.host.describe(&ctx.session),
+            session: if ctx.session.is_remote() {
+                format!("{} · {}", ctx.session.host, ctx.label)
+            } else {
+                self.host.describe(&ctx.session)
+            },
             cwd: ctx.cwd.to_owned(),
             reason: ctx.reason.to_owned(),
             command: command.to_owned(),
@@ -468,7 +500,7 @@ impl<H: Host> Gate<H> {
         if !to_grant.is_empty() {
             let now = self.host.now();
             let mut grants = lock(&self.grants);
-            let mine = grants.entry(ctx.session).or_default();
+            let mine = grants.entry(ctx.session.clone()).or_default();
             for k in to_grant {
                 mine.insert(k, now);
             }
@@ -477,10 +509,10 @@ impl<H: Host> Gate<H> {
     }
 
     /// `items` (deduplicated, in order) that `session` holds no live grant for.
-    fn missing(&self, session: Session, items: &[ItemKey]) -> Vec<ItemKey> {
+    fn missing(&self, session: &Session, items: &[ItemKey]) -> Vec<ItemKey> {
         let now = self.host.now();
         let grants = lock(&self.grants);
-        let held = grants.get(&session);
+        let held = grants.get(session);
         let mut out: Vec<ItemKey> = vec![];
         for k in items {
             let live = held.is_some_and(|h| {
@@ -496,7 +528,13 @@ impl<H: Host> Gate<H> {
 
     fn run_op(&self, ctx: &Ctx<'_>, argv: &[String], stdin: Option<&[u8]>) -> OpOutput {
         *lock(&self.last_op) = self.host.now();
-        self.host.run_op(argv, ctx.cwd, stdin, ctx.env)
+        // A remote caller's directory is a path on its host, not on the Mac.
+        let cwd = if ctx.session.is_remote() {
+            "/"
+        } else {
+            ctx.cwd
+        };
+        self.host.run_op(argv, cwd, stdin, ctx.env)
     }
 
     fn read_refs(

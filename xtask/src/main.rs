@@ -5,6 +5,9 @@
 //!   The one command that says whether a change is done.
 //! - `cargo xtask install`: verify, build release, install the binary and the
 //!   `op` shim into `~/.local/laplus/bin`, and (re)load the launch agent.
+//! - `cargo xtask install-remote <host>`: install the shim on a Rex host (the
+//!   same CPU and macOS) and a launch agent here that keeps the forward from
+//!   its `~/.laplus/upstream.sock` to this Mac's daemon up.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -14,11 +17,12 @@ type Result<T = ()> = std::result::Result<T, String>;
 
 fn main() -> ExitCode {
     let task = env::args().nth(1).unwrap_or_default();
-    let result = match task.as_str() {
-        "fmt" => run(&cargo_sub("fmt"), &["fmt", "--all"]),
-        "verify" => verify(),
-        "install" => install(),
-        _ => Err("usage: cargo xtask <fmt|verify|install>".into()),
+    let result = match (task.as_str(), env::args().nth(2)) {
+        ("fmt", _) => run(&cargo_sub("fmt"), &["fmt", "--all"]),
+        ("verify", _) => verify(),
+        ("install", _) => install(),
+        ("install-remote", Some(host)) => install_remote(&host),
+        _ => Err("usage: cargo xtask <fmt|verify|install|install-remote HOST>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -155,6 +159,113 @@ fn install() -> Result {
         eprintln!("  echo 'export PATH=\"$HOME/.local/laplus/bin:$PATH\"' >> ~/.zshrc");
     }
     Ok(())
+}
+
+/// The shim on `host` (a Rex host label), and the forward to it from here.
+///
+/// On the host: `~/.local/laplus/bin/laplus`, `op` next to it, and
+/// `~/.local/bin/op` (on agents' PATH) linked to it unless a real file is there.
+/// There is no daemon and no 1Password there: the shim sends every request
+/// through `~/.laplus/upstream.sock` to this Mac's daemon.
+fn install_remote(host: &str) -> Result {
+    let home = PathBuf::from(env::var("HOME").map_err(|_| "HOME is not set")?);
+    if !home.join(".laplus/remote.sock").exists() {
+        return Err("no ~/.laplus/remote.sock here: run `cargo xtask install` first".into());
+    }
+    let rex = which("rex")?;
+    verify()?;
+    run(
+        &cargo(),
+        &["build", "--release", "--package", "laplus", "--quiet"],
+    )?;
+
+    eprintln!("== shim on {host}");
+    on_host(
+        &rex,
+        host,
+        "mkdir -p ~/.local/laplus/bin ~/.local/bin ~/.laplus && chmod 700 ~/.laplus",
+    )?;
+    let binary = root().join("target/release/laplus");
+    run(
+        &rex,
+        &[
+            "cp",
+            &binary.to_string_lossy(),
+            &format!("{host}:.local/laplus/bin/laplus"),
+        ],
+    )?;
+    on_host(
+        &rex,
+        host,
+        "cd ~/.local/laplus/bin && ln -sfn laplus op && \
+         { [ ! -e ~/.local/bin/op ] || [ -L ~/.local/bin/op ]; } && \
+         ln -sfn ~/.local/laplus/bin/laplus ~/.local/bin/op && \
+         ~/.local/laplus/bin/laplus --help >/dev/null",
+    )?;
+
+    let label = format!("local.laplus.forward.{host}");
+    let plist = home.join(format!("Library/LaunchAgents/{label}.plist"));
+    eprintln!("== forward {}", plist.display());
+    let template = fs::read_to_string(root().join("launchd/local.laplus.forward.plist.in"))
+        .map_err(|e| e.to_string())?;
+    let rendered = template
+        .replace("@REX@", &rex)
+        .replace("@HOST@", host)
+        .replace("@HOME@", &home.to_string_lossy());
+    fs::write(&plist, rendered).map_err(|e| e.to_string())?;
+    let domain = format!("gui/{}", uid()?);
+    let service = format!("{domain}/{label}");
+    let _ = Command::new("launchctl")
+        .args(["bootout", &service])
+        .status();
+    wait_until("the old forward to unload", || {
+        !quiet(Command::new("launchctl").args(["print", &service]))
+    })?;
+    run(
+        "launchctl",
+        &["bootstrap", &domain, &plist.to_string_lossy()],
+    )?;
+    wait_until(&format!("the socket on {host}"), || {
+        on_host(&rex, host, "test -S ~/.laplus/upstream.sock").is_ok()
+    })?;
+    eprintln!("== done: agents on {host} now reach this Mac's laplus");
+    Ok(())
+}
+
+/// Run a shell command on a Rex host and wait for it; its output stays there.
+fn on_host(rex: &str, host: &str, script: &str) -> Result {
+    let status = Command::new(rex)
+        .args(["-S", host, "run", "--wait", "--focus=false", "--"])
+        .args(["sh", "-c", script])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("{rex}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("on {host}: `{script}` failed"))
+    }
+}
+
+fn which(program: &str) -> Result<String> {
+    let out = Command::new("/usr/bin/which")
+        .arg(program)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    if out.status.success() && !path.is_empty() {
+        Ok(path)
+    } else {
+        Err(format!("{program} is not on PATH"))
+    }
+}
+
+fn uid() -> Result<String> {
+    let out = Command::new("id")
+        .arg("-u")
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// Point Homebrew's `op` symlink at laplus, so agents whose PATH lacks the

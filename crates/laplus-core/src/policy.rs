@@ -331,6 +331,28 @@ fn classify_object(cmd: &str, sub: &str, rest: &[String]) -> Decision {
     Decision::deny(format!("op {cmd} {sub} is not allowed through laplus"))
 }
 
+/// Flags whose value is a path that `op` opens.
+const FILE_FLAGS: &[&str] = &["--out-file", "-o", "--in-file", "-i", "--template"];
+
+/// The part of `argv` that makes `op` open a file of the machine it runs on, if
+/// any: a file flag, or `document create/edit`, which take the document's path.
+/// A request from another host must not do that: the path names a file there,
+/// and `op` would open the one on the Mac.
+pub fn local_file(argv: &[String]) -> Option<String> {
+    let args = strip_global(argv);
+    let (cmd, rest) = args.split_first()?;
+    let a = Args::parse(rest);
+    if let Some((flag, _)) = a
+        .flags
+        .iter()
+        .find(|(n, _)| FILE_FLAGS.contains(&n.as_str()))
+    {
+        return Some(flag.clone());
+    }
+    let sub = rest.first().map_or("", String::as_str);
+    (cmd == "document" && ["create", "edit"].contains(&sub)).then(|| format!("document {sub}"))
+}
+
 /// Hide values in `field=value` assignments (op item create/edit) for display.
 pub fn mask_assignments(args: &[String]) -> Vec<String> {
     args.iter()
@@ -359,6 +381,33 @@ mod tests {
     }
     fn key(vault: &str, item: &str) -> ItemKey {
         ItemKey::new(vault, item)
+    }
+
+    #[test]
+    fn local_file_finds_paths_op_would_open() {
+        let f = |args: &[&str]| local_file(&v(args));
+        assert_eq!(f(&["read", "op://V/I/f"]), None);
+        assert_eq!(f(&["item", "get", "X", "--vault", "V"]), None);
+        assert_eq!(f(&["inject"]), None);
+        assert_eq!(
+            f(&["read", "op://V/I/f", "--out-file", "k"]).as_deref(),
+            Some("--out-file")
+        );
+        assert_eq!(f(&["read", "-o=k", "op://V/I/f"]).as_deref(), Some("-o"));
+        assert_eq!(f(&["inject", "-i", "t.env"]).as_deref(), Some("-i"));
+        assert_eq!(
+            f(&["--account", "me", "item", "create", "--template", "t.json"]).as_deref(),
+            Some("--template")
+        );
+        assert_eq!(
+            f(&["document", "create", "cert.pem", "--title", "C"]).as_deref(),
+            Some("document create")
+        );
+        assert_eq!(
+            f(&["document", "edit", "C", "cert.pem"]).as_deref(),
+            Some("document edit")
+        );
+        assert_eq!(f(&["document", "get", "C"]), None);
     }
 
     #[test]

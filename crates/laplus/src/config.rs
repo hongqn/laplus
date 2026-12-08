@@ -28,6 +28,9 @@ pub struct Config {
     /// psycommux's request socket, for approval on the phone while the owner is
     /// away. `LAPLUS_PSYCOMMUX_SOCKET`, default `~/.psycommux/secret-8787.sock`.
     pub phone_socket: PathBuf,
+    /// This host's name in a remote caller's prompts. `LAPLUS_HOST`, default
+    /// the short host name.
+    pub host_name: String,
     /// Limit for one approval on the phone. `LAPLUS_PHONE_TIMEOUT` (seconds).
     /// Kept under an agent's 2-minute Bash timeout: an approval that outlives
     /// the agent's call would still run the command (a write!) unseen.
@@ -52,11 +55,24 @@ impl Config {
             phone_socket: var("LAPLUS_PSYCOMMUX_SOCKET")
                 .map_or_else(|| home.join(".psycommux/secret-8787.sock"), PathBuf::from),
             phone_timeout: secs("LAPLUS_PHONE_TIMEOUT", 100),
+            host_name: var("LAPLUS_HOST").unwrap_or_else(crate::macos::short_host_name),
         }
     }
 
+    /// The daemon's socket for shims on this Mac.
     pub fn socket(&self) -> PathBuf {
         self.state_dir.join("laplus.sock")
+    }
+
+    /// The daemon's socket for shims on other hosts, reached through a forward
+    /// (`rex forward new -R '~/.laplus/upstream.sock':~/.laplus/remote.sock`).
+    pub fn remote_socket(&self) -> PathBuf {
+        self.state_dir.join("remote.sock")
+    }
+
+    /// On a host without a daemon: the forwarded end of the Mac's remote socket.
+    pub fn upstream_socket(&self) -> PathBuf {
+        self.state_dir.join("upstream.sock")
     }
 
     pub fn audit_log(&self) -> PathBuf {

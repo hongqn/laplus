@@ -13,6 +13,10 @@ agent Bash call ── op (laplus binary, via symlink first on PATH) ──unix 
 One process (the daemon) holds 1Password's CLI authorization, so 1Password asks once; laplus makes the
 per-session, per-item decisions itself. The shim and the daemon are the same binary.
 
+Agents on another host reach the same daemon through a second socket, `remote.sock`, forwarded there
+by Rex as `upstream.sock`. The shim on that host finds its session itself and sends it as the request's
+`origin`; the daemon builds a `Session` with that host's name.
+
 ## Code map
 
 The workspace has a functional core and an imperative shell, as two crates. The crate boundary enforces
@@ -27,15 +31,17 @@ it: the core cannot reach the OS.
 - `gate`: `Gate<H: Host>` runs a request end to end: classify, check grants, ask through `Host::ask`
   (one prompt at a time), record grants, run `op` through `Host::run_op`, render templates, audit.
   `Host` is the only door to the outside world (clock, prompt, process info, files, audit).
-- `wire`: `Request` / `Response`, one JSON object per line, bytes in base64.
+- `wire`: `Request` / `Response`, one JSON object per line, bytes in base64. `Origin` is a remote
+  caller's session; `Origin::checked` vets what of it reaches prompts.
 
 ### `crates/laplus` (macOS shell)
 
 - `main.rs`: invoked as `op`, it is the shim; otherwise `serve`, `status`, or the internal `touchid`.
-- `shim`: decides between the real op and the daemon; runs `op run` itself (asks the daemon to resolve
+- `shim`: decides between the real op, the local daemon and the Mac's daemon through `upstream.sock`
+  (handling `op inject` files on its own host there); runs `op run` itself (asks the daemon to resolve
   references, then execs the command with values in its environment).
-- `daemon`: binds the socket (0600 in a 0700 dir), one thread per connection, finds the session from
-  `LOCAL_PEERPID`, calls `Gate::handle`; a keepalive thread prunes dead sessions and runs `op whoami` every 5 min, always, so 1Password's
+- `daemon`: binds the local and the remote socket (0600 in a 0700 dir), one thread per connection,
+  finds the session from `LOCAL_PEERPID` (local) or the checked `origin` (remote), calls `Gate::handle`; a keepalive thread prunes dead sessions and runs `op whoami` every 5 min, always, so 1Password's
   authorization of the daemon does not idle out while the owner is away.
 - `host`: `SystemHost`, the real `Host`. It starts op as `laplus exec-op <op> <args>`, which replaces
   itself with op while disclaiming responsibility: macOS checks access to 1Password's group container
@@ -55,12 +61,16 @@ it: the core cannot reach the OS.
   session and per `ItemKey`, last `LAPLUS_GRANT_TTL`, and die with the session (pruned by the keepalive).
   A grant without a vault (`op://*/X`) covers X in any vault; a request without a vault is covered by a
   grant in a named vault only when X is a 26-character item ID (titles can repeat across vaults).
+- A session includes its host. An `origin` is accepted only on the remote socket, so a local caller
+  cannot pose as another session. A remote session's `op` runs in `/`, and argv that makes `op` open
+  a file (`policy::local_file`) is refused for it.
 - Writes are approved every time and never cached.
 - `op run` and `op inject` only resolve references the gate approved; the daemon resolves them itself
   with `op read`.
 - No secret value is written to a prompt, the audit log or laplus's logs. `field=value` arguments are
   masked before display.
-- When the daemon is unreachable the shim falls back to the real op, so 1Password's own prompt applies.
+- When the daemon is unreachable the shim falls back to the real op, so 1Password's own prompt applies. On a
+  remote host (only `upstream.sock`, no daemon) it never does: it fails instead.
   laplus never makes access easier than op without laplus.
 
 ## Testing
