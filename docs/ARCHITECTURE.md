@@ -68,9 +68,11 @@ it: the core cannot reach the OS.
   cannot pose as another session. A remote session's `op` runs in `/`, and argv that makes `op` open
   a file (`policy::local_file`) is refused for it.
 - Writes are approved every time and never cached.
-- `op run` and `op inject` only resolve references the gate approved; the daemon resolves them itself
+- Resolving values and running a read or write take an `Approval`, which only `Gate::approve`
+  makes. `op run` and `op inject` only resolve references the gate approved; the daemon resolves them itself
   with `op read`.
-- No secret value is written to a prompt, the audit log or laplus's logs. `field=value` arguments are
+- No secret value is written to a prompt, the audit log or laplus's logs. Values (and `op` output)
+  are `Secret`s: no `Display`, no `Serialize` (except in `wire`), a `Debug` that hides them. `field=value` arguments are
   masked before display.
 - When the daemon is unreachable the shim falls back to the real op, so 1Password's own prompt applies. On a
   remote host (only `upstream.sock`, no daemon) it never does: it fails instead.

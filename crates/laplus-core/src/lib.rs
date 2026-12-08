@@ -17,13 +17,16 @@
 //! - A read is approved once per (session, item) and cached until the grant
 //!   expires. A write is approved every time and never cached.
 //! - Only references that were approved are ever resolved (`op run`, `op inject`).
-//! - Secret values never appear in prompts or audit entries.
+//! - Secret values never appear in prompts or audit entries: they are
+//!   [`Secret`]s, which cannot be displayed or serialized (except on the wire).
 #![forbid(unsafe_code)]
 
 pub mod gate;
 pub mod policy;
 pub mod refs;
+pub mod secret;
 pub mod wire;
 
 pub use gate::{Action, Answer, AuditEntry, Gate, Host, OpOutput, Prompt, Session};
 pub use policy::ItemKey;
+pub use secret::Secret;

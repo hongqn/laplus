@@ -31,10 +31,10 @@ itself.
 agent Bash call ── op (laplus via symlink) ──unix socket──> laplus serve (launchd)
                      │ not in an agent session,              │ peer pid → process chain
                      │ laplus down, or service account:      │ → nearest `claude` ancestor
-                     └─> /opt/homebrew/bin/op unchanged      │   = the session (pid + start time)
+                     └─> the real op, unchanged              │   = the session (pid + start time)
                                                              │ classify the command
                                                              │ ask (Touch ID) if needed
-                                                             └─> /opt/homebrew/bin/op
+                                                             └─> the real op (Caskroom)
 ```
 
 | Command | Approval |
@@ -116,9 +116,10 @@ and in `~/.local/bin`, and the launch agent `local.laplus.forward.studio` here
 - The check is done by laplus, a process of the same user. It guards against
   agents' mistakes and overreach, not against hostile code running as you.
 - `op run` here does not mask secrets in the child's output.
-- An agent can still call `/opt/homebrew/bin/op` directly; it then just gets
+- An agent can still call the real op by its full path
+  (`/opt/homebrew/Caskroom/1password-cli/<version>/op`); it then just gets
   1Password's own prompt, as before laplus.
-- 1Password locking (auto-lock, currently 60 min) revokes laplus's authorization;
+- 1Password locking (its auto-lock setting) revokes laplus's authorization;
   the next call shows 1Password's own prompt again.
 - A remote session is the one its host's shim names. The daemon cannot check
   that claim, so anything running as you on the remote host can use that

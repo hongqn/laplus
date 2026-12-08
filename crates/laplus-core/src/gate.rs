@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::policy::{self, ItemKey, Kind};
 use crate::refs;
+use crate::secret::Secret;
 use crate::wire::{Call, Request, Response};
 
 /// An agent session: the nearest agent process above the caller, identified by
@@ -165,7 +166,7 @@ impl Answer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OpOutput {
     pub rc: i32,
-    pub stdout: Vec<u8>,
+    pub stdout: Secret<Vec<u8>>,
     pub stderr: Vec<u8>,
 }
 
@@ -234,6 +235,30 @@ struct Ctx<'a> {
     cwd: &'a str,
     reason: &'a str,
     env: &'a BTreeMap<String, String>,
+}
+
+/// Proof that the owner approved a request, or that live grants cover it.
+/// Only [`Gate::approve`] makes one; resolving values (`read_refs`) and running
+/// a read or write (`run_approved`) take one, so a new path that skips
+/// approval does not compile.
+#[must_use]
+struct Approval {
+    action: Action,
+    items: Vec<ItemKey>,
+}
+
+impl Approval {
+    fn new(action: Action, items: &[ItemKey]) -> Self {
+        Self {
+            action,
+            items: items.to_vec(),
+        }
+    }
+
+    /// Whether this approval lets `item` be read.
+    fn covers_read(&self, item: &ItemKey) -> bool {
+        self.action == Action::Read && self.items.iter().any(|k| k.covers(item))
+    }
 }
 
 /// Holds the grants and runs every request. Share it between threads by reference.
@@ -329,7 +354,7 @@ impl<H: Host> Gate<H> {
             }
         };
         entry.items = audit_items(&keys);
-        if let Err(why) = self.approve(
+        let approval = match self.approve(
             ctx,
             Action::Read,
             &keys,
@@ -337,9 +362,10 @@ impl<H: Host> Gate<H> {
             command,
             entry,
         ) {
-            return Response::error(1, format!("laplus: denied: {why}"));
-        }
-        match self.read_refs(ctx, references) {
+            Ok(a) => a,
+            Err(why) => return Response::error(1, format!("laplus: denied: {why}")),
+        };
+        match self.read_refs(ctx, &approval, references) {
             Ok(values) => Response {
                 values,
                 ..Response::ok()
@@ -379,7 +405,7 @@ impl<H: Host> Gate<H> {
         }
         match d.kind {
             Kind::Deny => Response::error(1, format!("laplus: refused: {}", d.why)),
-            Kind::Meta => self.run_op(ctx, argv, stdin).into(),
+            Kind::Meta => self.run_meta(ctx, argv, stdin).into(),
             Kind::Inject => self.inject(ctx, &d.inject, stdin, &command, entry),
             Kind::Read | Kind::Write => {
                 let action = if d.kind == Kind::Read {
@@ -393,7 +419,7 @@ impl<H: Host> Gate<H> {
                     vec![d.label.clone()]
                 };
                 match self.approve(ctx, action, &d.items, targets, &command, entry) {
-                    Ok(()) => self.run_op(ctx, argv, stdin).into(),
+                    Ok(approval) => self.run_approved(ctx, &approval, argv, stdin).into(),
                     Err(why) => Response::error(1, format!("laplus: denied: {why}")),
                 }
             }
@@ -435,27 +461,27 @@ impl<H: Host> Gate<H> {
             }
         };
         entry.items = audit_items(&keys);
-        if !references.is_empty()
-            && let Err(why) =
-                self.approve(ctx, Action::Read, &keys, references.clone(), command, entry)
-        {
-            return Response::error(1, format!("laplus: denied: {why}"));
-        }
-        let values = match self.read_refs(ctx, &references) {
+        // Without references `approve` asks nothing and approves nothing.
+        let approval =
+            match self.approve(ctx, Action::Read, &keys, references.clone(), command, entry) {
+                Ok(a) => a,
+                Err(why) => return Response::error(1, format!("laplus: denied: {why}")),
+            };
+        let values = match self.read_refs(ctx, &approval, &references) {
             Ok(v) => v,
             Err(e) => return Response::error(1, e),
         };
         let rendered = refs::render_template(&text, &values);
         let Some(out) = &args.out_file else {
             return Response {
-                stdout: rendered.into_bytes(),
+                stdout: Secret::new(rendered.into_exposed().into_bytes()),
                 ..Response::ok()
             };
         };
         let out = self.path(ctx, out);
         match self
             .host
-            .write_file(&out, rendered.as_bytes(), mode, args.force)
+            .write_file(&out, rendered.expose().as_bytes(), mode, args.force)
         {
             Ok(()) => Response::ok(),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -475,15 +501,17 @@ impl<H: Host> Gate<H> {
         targets: Vec<String>,
         command: &str,
         entry: &mut AuditEntry,
-    ) -> Result<(), String> {
+    ) -> Result<Approval, String> {
         let _one_at_a_time = lock(&self.asking);
         let (targets, to_grant) = match action {
             Action::Write => (targets, vec![]),
             Action::Read => {
                 let missing = self.missing(&ctx.session, items);
                 if missing.is_empty() {
-                    entry.approved = Some(true);
-                    return Ok(());
+                    if !items.is_empty() {
+                        entry.approved = Some(true);
+                    }
+                    return Ok(Approval::new(action, items));
                 }
                 let targets = if targets.len() == items.len() {
                     items
@@ -530,7 +558,7 @@ impl<H: Host> Gate<H> {
                 mine.insert(k, now);
             }
         }
-        Ok(())
+        Ok(Approval::new(action, items))
     }
 
     /// `target` as the owner sees it: `V › title › field` for an item named
@@ -566,6 +594,22 @@ impl<H: Host> Gate<H> {
         out
     }
 
+    /// Run a command that reads no values (`Kind::Meta`).
+    fn run_meta(&self, ctx: &Ctx<'_>, argv: &[String], stdin: Option<&[u8]>) -> OpOutput {
+        self.run_op(ctx, argv, stdin)
+    }
+
+    /// Run an approved read or write.
+    fn run_approved(
+        &self,
+        ctx: &Ctx<'_>,
+        _approval: &Approval,
+        argv: &[String],
+        stdin: Option<&[u8]>,
+    ) -> OpOutput {
+        self.run_op(ctx, argv, stdin)
+    }
+
     fn run_op(&self, ctx: &Ctx<'_>, argv: &[String], stdin: Option<&[u8]>) -> OpOutput {
         *lock(&self.last_op) = self.host.now();
         // A remote caller's directory is a path on its host, not on the Mac.
@@ -577,13 +621,19 @@ impl<H: Host> Gate<H> {
         self.host.run_op(argv, cwd, stdin, ctx.env)
     }
 
+    /// Resolve `references`, each of which `approval` must cover.
     fn read_refs(
         &self,
         ctx: &Ctx<'_>,
+        approval: &Approval,
         references: &[String],
-    ) -> Result<BTreeMap<String, String>, String> {
+    ) -> Result<BTreeMap<String, Secret<String>>, String> {
         let mut values = BTreeMap::new();
         for r in references {
+            // Runtime guard behind the type: never resolve what was not approved.
+            if !refs::ref_item(r).is_some_and(|k| approval.covers_read(&k)) {
+                return Err(format!("laplus: internal error: {r} was not approved"));
+            }
             let out = self.run_op(
                 ctx,
                 &["read".into(), "--no-newline".into(), r.clone()],
@@ -595,9 +645,9 @@ impl<H: Host> Gate<H> {
                     String::from_utf8_lossy(&out.stderr).trim()
                 ));
             }
-            let value = String::from_utf8(out.stdout)
+            let value = String::from_utf8(out.stdout.into_exposed())
                 .map_err(|_| format!("op read {r} returned a non-UTF-8 value"))?;
-            values.insert(r.clone(), value);
+            values.insert(r.clone(), Secret::new(value));
         }
         Ok(values)
     }

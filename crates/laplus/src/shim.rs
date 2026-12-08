@@ -118,7 +118,7 @@ fn op(route: &Route, argv: Vec<String>, sub: Option<&str>) -> io::Result<ExitCod
         None
     };
     let resp = call(route, Call::Op { argv, stdin })?;
-    io::stdout().write_all(&resp.stdout)?;
+    io::stdout().write_all(resp.stdout.expose())?;
     io::stderr().write_all(&resp.stderr)?;
     Ok(exit_code(resp.rc))
 }
@@ -147,7 +147,7 @@ fn remote_inject(route: &Route, argv: Vec<String>) -> io::Result<ExitCode> {
         return Ok(exit_code(resp.rc));
     }
     let Some(out) = &args.out_file else {
-        io::stdout().write_all(&resp.stdout)?;
+        io::stdout().write_all(resp.stdout.expose())?;
         return Ok(ExitCode::SUCCESS);
     };
     let mode = match args.file_mode.as_deref().map(|m| u32::from_str_radix(m, 8)) {
@@ -158,7 +158,7 @@ fn remote_inject(route: &Route, argv: Vec<String>) -> io::Result<ExitCode> {
             return Ok(ExitCode::from(1));
         }
     };
-    write_private(Path::new(out), &resp.stdout, mode, args.force)?;
+    write_private(Path::new(out), resp.stdout.expose(), mode, args.force)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -246,7 +246,7 @@ fn op_run(cfg: &Config, route: &Route, argv: &[String]) -> io::Result<ExitCode> 
         }
         for v in vars.values_mut() {
             if let Some(value) = resp.values.get(v.as_str()) {
-                *v = value.clone();
+                *v = value.expose().clone();
             }
         }
     }

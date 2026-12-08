@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::secret::Secret;
+
 use crate::policy::ItemKey;
 
 /// (vault, item) of an `op://` reference, or `None` if laplus will not resolve it.
@@ -113,19 +115,19 @@ pub fn template_refs(text: &str) -> Vec<String> {
 /// Replace every reference with its value, in one pass, so a value that itself
 /// contains `op://` is never resolved again. References missing from `values`
 /// are left as they are.
-pub fn render_template(text: &str, values: &BTreeMap<String, String>) -> String {
+pub fn render_template(text: &str, values: &BTreeMap<String, Secret<String>>) -> Secret<String> {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for f in scan(text) {
         out.push_str(&text[last..f.start]);
         match values.get(f.reference) {
-            Some(v) => out.push_str(v),
+            Some(v) => out.push_str(v.expose()),
             None => out.push_str(&text[f.start..f.end]),
         }
         last = f.end;
     }
     out.push_str(&text[last..]);
-    out
+    Secret::new(out)
 }
 
 #[cfg(test)]
@@ -167,23 +169,26 @@ mod tests {
     fn render_replaces_all_forms() {
         let text = "A={{ op://V/I/a }}\nB=op://V/J/b\nC={{op://V/I/a}}\n";
         let values = BTreeMap::from([
-            ("op://V/I/a".into(), "1".into()),
-            ("op://V/J/b".into(), "2".into()),
+            ("op://V/I/a".into(), Secret::new("1".into())),
+            ("op://V/J/b".into(), Secret::new("2".into())),
         ]);
-        assert_eq!(render_template(text, &values), "A=1\nB=2\nC=1\n");
+        assert_eq!(render_template(text, &values).expose(), "A=1\nB=2\nC=1\n");
     }
 
     #[test]
     fn render_does_not_resolve_inside_values() {
-        let values = BTreeMap::from([("op://V/I/a".into(), "x op://V/J/b".into())]);
-        assert_eq!(render_template("{{ op://V/I/a }}", &values), "x op://V/J/b");
+        let values = BTreeMap::from([("op://V/I/a".into(), Secret::new("x op://V/J/b".into()))]);
+        assert_eq!(
+            render_template("{{ op://V/I/a }}", &values).expose(),
+            "x op://V/J/b"
+        );
     }
 
     #[test]
     fn render_keeps_unknown_refs_and_unicode() {
         let values = BTreeMap::new();
         assert_eq!(
-            render_template("é {{ op://V/I/a }} ü", &values),
+            render_template("é {{ op://V/I/a }} ü", &values).expose(),
             "é {{ op://V/I/a }} ü"
         );
     }

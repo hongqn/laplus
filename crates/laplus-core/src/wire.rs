@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::secret::Secret;
+
 /// What the shim asks the daemon to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
@@ -82,13 +84,18 @@ pub enum Call {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Response {
     pub rc: i32,
-    #[serde(default, with = "b64")]
-    pub stdout: Vec<u8>,
+    /// Output of `op` (an `op read` prints a value) or a rendered template.
+    #[serde(default, with = "b64_secret")]
+    pub stdout: Secret<Vec<u8>>,
     #[serde(default, with = "b64")]
     pub stderr: Vec<u8>,
     /// Resolved values (only for [`Call::Resolve`]).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub values: BTreeMap<String, String>,
+    #[serde(
+        default,
+        with = "secret_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub values: BTreeMap<String, Secret<String>>,
 }
 
 impl Response {
@@ -122,6 +129,48 @@ mod b64 {
         STANDARD
             .decode(String::deserialize(d)?)
             .map_err(D::Error::custom)
+    }
+}
+
+/// The one place a [`Secret`] is serialized: the daemon hands values to the shim.
+mod b64_secret {
+    use serde::{Deserializer, Serializer};
+
+    use crate::secret::Secret;
+
+    pub fn serialize<S: Serializer>(v: &Secret<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        super::b64::serialize(v.expose(), s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Secret<Vec<u8>>, D::Error> {
+        super::b64::deserialize(d).map(Secret::new)
+    }
+}
+
+mod secret_map {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::secret::Secret;
+
+    pub fn serialize<S: Serializer>(
+        v: &BTreeMap<String, Secret<String>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        let plain: BTreeMap<&str, &str> = v
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.expose().as_str()))
+            .collect();
+        plain.serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<String, Secret<String>>, D::Error> {
+        let plain = BTreeMap::<String, String>::deserialize(d)?;
+        Ok(plain
+            .into_iter()
+            .map(|(k, v)| (k, Secret::new(v)))
+            .collect())
     }
 }
 

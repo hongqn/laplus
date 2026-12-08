@@ -89,15 +89,15 @@ impl Host for Fake {
                 ..OpOutput::default()
             },
             Some("read") => OpOutput {
-                stdout: format!("VALUE[{last}]").into_bytes(),
+                stdout: Secret::new(format!("VALUE[{last}]").into_bytes()),
                 ..OpOutput::default()
             },
             Some("vault") => OpOutput {
-                stdout: b"VAULTS\n".to_vec(),
+                stdout: Secret::new(b"VAULTS\n".to_vec()),
                 ..OpOutput::default()
             },
             _ => OpOutput {
-                stdout: format!("OP {}\n", argv.join(" ")).into_bytes(),
+                stdout: Secret::new(format!("OP {}\n", argv.join(" ")).into_bytes()),
                 ..OpOutput::default()
             },
         }
@@ -173,7 +173,7 @@ fn asked(g: &Gate<Fake>) -> Vec<Prompt> {
 }
 
 fn out(r: &Response) -> String {
-    String::from_utf8_lossy(&r.stdout).into_owned()
+    String::from_utf8_lossy(r.stdout.expose()).into_owned()
 }
 
 fn deny_all(g: &Gate<Fake>) {
@@ -250,7 +250,7 @@ fn denied_read_returns_error_and_grants_nothing() {
         "{}",
         r.stderr_text()
     );
-    assert!(r.stdout.is_empty());
+    assert!(r.stdout.expose().is_empty());
     assert!(
         g.host().ops.lock().unwrap().is_empty(),
         "op must not run when denied"
@@ -300,7 +300,7 @@ fn resolve_returns_values_after_one_prompt() {
     let g = gate();
     let r = resolve(&g, S1, &["op://V/I/t", "op://V/J/u"]);
     assert_eq!(r.rc, 0, "{}", r.stderr_text());
-    assert_eq!(r.values["op://V/I/t"], "VALUE[op://V/I/t]");
+    assert_eq!(r.values["op://V/I/t"].expose(), "VALUE[op://V/I/t]");
     assert_eq!(asked(&g).len(), 1);
     assert_eq!(asked(&g)[0].targets, vec!["V › I › t", "V › J › u"]);
     resolve(&g, S1, &["op://V/I/t"]);
@@ -374,7 +374,7 @@ fn inject_out_file_is_private_and_not_clobbered() {
         Some("X={{ op://V/I/x }}"),
     );
     assert_eq!(r.rc, 0, "{}", r.stderr_text());
-    assert!(r.stdout.is_empty());
+    assert!(r.stdout.expose().is_empty());
     let (body, mode) = g.host().files.lock().unwrap()[Path::new("/w/out.env")].clone();
     assert_eq!(
         (body.as_slice(), mode),

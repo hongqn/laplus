@@ -106,7 +106,7 @@ impl Host for SystemHost {
         match child::run(&mut cmd, stdin, self.cfg.op_timeout) {
             Ok(Some(out)) => OpOutput {
                 rc: out.status.code().unwrap_or(1),
-                stdout: out.stdout,
+                stdout: laplus_core::Secret::new(out.stdout),
                 stderr: out.stderr,
             },
             Ok(None) => OpOutput {
