@@ -108,6 +108,9 @@ and in `~/.local/bin`, and the launch agent `local.laplus.forward.studio` here
 
 ## Limits
 
+- macOS only. The daemon starts `op` through a private libsystem call
+  (`responsibility_spawnattrs_setdisclaim`) so that macOS app data protection
+  lets it reach the 1Password app; a macOS update could change that.
 - Once a session is approved for an item, anything that session runs can read
   that item until the grant ends. Values handed out cannot be taken back.
 - The check is done by laplus, a process of the same user. It guards against
@@ -149,3 +152,7 @@ rules for coding agents: [AGENTS.md](AGENTS.md).
 
 - Do not run an approved write when the agent's call has already given up.
 - Check that the `op whoami` keepalive really keeps the app authorization alive.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
