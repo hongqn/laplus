@@ -15,7 +15,7 @@ jobs:
   verify:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show # installs the toolchain in rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask verify
@@ -23,7 +23,7 @@ jobs:
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - run: |
@@ -33,7 +33,7 @@ jobs:
   model:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -47,8 +47,9 @@ jobs:
   # laplus-core is portable, so the deep checks run on Linux.
   mutants:
     runs-on: ubuntu-latest
+    timeout-minutes: 30 # a normal run takes ~13 min
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo install --locked cargo-mutants
@@ -57,7 +58,7 @@ jobs:
   kani:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: model-checking/kani-github-action@v1
         with:
           working-directory: crates/laplus-core
