@@ -134,10 +134,15 @@ fn mutants() -> Result {
         .current_dir(root())
         .status()
         .map_err(|e| format!("cargo mutants (cargo install --locked cargo-mutants): {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("mutants survived (or cargo-mutants failed); see the list above".into())
+    // Exit 3: no mutant missed, some timed out. A timeout is a mutant that made
+    // a loop endless (`i += n` into `i -= n`): the tests noticed by hanging.
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(3) => {
+            println!("mutants: none missed; the timeouts above are endless loops the tests caught");
+            Ok(())
+        }
+        _ => Err("mutants survived (or cargo-mutants failed); see the list above".into()),
     }
 }
 

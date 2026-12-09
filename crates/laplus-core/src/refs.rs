@@ -39,16 +39,12 @@ struct Found<'a> {
 fn scan(text: &str) -> Vec<Found<'_>> {
     let mut out = vec![];
     let mut i = 0;
-    while i < text.len() {
-        let rest = &text[i..];
-        if let Some(f) = braced_at(text, i) {
-            i = f.end;
-            out.push(f);
-        } else if let Some(f) = bare_at(text, i) {
+    while let Some(c) = text[i..].chars().next() {
+        if let Some(f) = braced_at(text, i).or_else(|| bare_at(text, i)) {
             i = f.end;
             out.push(f);
         } else {
-            i += rest.chars().next().map_or(1, char::len_utf8);
+            i += c.len_utf8();
         }
     }
     out
