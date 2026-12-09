@@ -81,6 +81,42 @@ it: the core cannot reach the OS.
   remote host (only `upstream.sock`, no daemon) it never does: it fails instead.
   laplus never makes access easier than op without laplus.
 
+## Assurance
+
+What holds each invariant up, and what is only assumed. A reviewer who trusts this table and the
+assumptions under it needs to read the checks, not the whole code. Keep it current: a new invariant
+or check gets its row here.
+
+| Invariant | Enforced by | Checked by |
+|---|---|---|
+| Values are shown and logged nowhere | `Secret` (no `Display`/`Serialize`); `mask_assignments`, also on refusals | `properties.rs` (masking, `classify` labels and reasons); Kani `masking_keeps_nothing_after_the_equals_sign`; `every_request_is_audited_without_values`, `requests_are_audited_without_values` (e2e); prompt snapshots |
+| Every read or write runs on an approval | `Approval` is private to `gate.rs`, made only by `Gate::approve`; `read_refs` re-checks each ref | `refused_commands_never_reach_op`, `resolve_asks_only_for_items_not_yet_granted`, `denied_read_fails_and_meta_needs_no_approval` (e2e); mutants |
+| Writes ask every time | `approve` caches only `Action::Read` | `writes_ask_every_time_with_values_masked`; mutants |
+| A grant covers its session and item only | `ItemKey::covers`; sessions are (pid, start time) | Kani `grants_never_cover_another_item`, `title_grants_stay_in_their_vault`; `properties.rs`; `other_item_asks_again`, `other_session_asks_again`, `grant_lives_until_exactly_its_ttl`, `prune_drops_grants_of_dead_sessions`; `remote_sessions_never_share_grants_with_local_or_other_hosts` |
+| Anything unclear is refused | `classify` refuses unknown commands and `$`/control characters in refs | `properties.rs` (`unknown_commands_are_denied`, `refs_with_variables_or_controls_are_refused`, `classify_is_total…`); `resolve_refuses_variable_refs_without_asking` |
+| A local caller cannot pose as another session | `origin` accepted only on the remote socket | `local_socket_refuses_a_claimed_origin`, `remote_file_flags_are_refused` (e2e) |
+| Answered before the agent times out; no write after the caller left | approval budget, `op` timeout, `peer_closed` before running | TLC on `spec/Approval.tla` (`Fixed` holds, `Current` fails); `approval_gets_what_is_left_of_the_budget`, `no_budget_left_denies_without_asking`, `approved_write_is_dropped_when_the_caller_left`; `sees_when_the_peer_closes` |
+| Never easier than op without laplus | shim falls back to the real op (local) or fails (remote) | `daemon_down_falls_back_to_real_op`, `remote_without_the_macs_daemon_fails_instead_of_running_op_here`, `real_op_is_never_this_binary` |
+| The core does no IO | `crates/laplus-core/clippy.toml` bans; `#![forbid(unsafe_code)]` | clippy `-D warnings` in `cargo xtask verify` |
+
+Assumed, not checked:
+
+- **Same-user code is not hostile.** laplus runs as the owner; anything else running as the owner
+  can read its files, talk to 1Password's app the same way, or call the real op by path.
+- **The kernel's process tree is honest**: parentage and start times from `proc_pidinfo` cannot be
+  forged, and an agent is recognised by its executable's name as started.
+- **A remote host's shim names its sessions truthfully** (the remote socket is reached only over
+  the owner's own SSH/Tailscale).
+- **`op` means what `policy.rs` thinks it means.** The classification follows the CLI as it is
+  today; a new `op` version could give a known subcommand new effects.
+- **macOS keeps honouring `responsibility_spawnattrs_setdisclaim`** (private API; `laplus doctor`
+  notices when it stops), and 1Password's own authorization and locking behave as documented.
+- **The caller check races `op`'s start**: a caller leaving between `peer_closed` and the spawn
+  still gets its write run.
+- **Bounds**: Kani proves within small alphabets and lengths, proptest samples, and the model
+  counts time in 10-second ticks for one request at a time. The real Touch ID dialog and
+  `cargo xtask install` are checked by hand.
+
 ## Testing
 
 - `laplus-core`: unit tests next to the code, and contract tests for the whole flow in
