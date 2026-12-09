@@ -173,18 +173,16 @@ const VALUE_FLAGS: &[&str] = &[
 /// `argv` without `op`'s global flags. The first element is the subcommand.
 pub fn strip_global(argv: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(argv.len());
-    let mut i = 0;
-    while i < argv.len() {
-        let a = &argv[i];
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
         let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
         if GLOBAL_VALUE_FLAGS.contains(&name) {
-            i += if a.contains('=') { 1 } else { 2 };
-            continue;
-        }
-        if !GLOBAL_BOOL_FLAGS.contains(&a.as_str()) {
+            if !a.contains('=') {
+                it.next(); // the flag's value
+            }
+        } else if !GLOBAL_BOOL_FLAGS.contains(&a.as_str()) {
             out.push(a.clone());
         }
-        i += 1;
     }
     out
 }
@@ -204,26 +202,27 @@ impl Args {
     fn parse(args: &[String]) -> Self {
         let mut pos = vec![];
         let mut flags: Vec<(String, String)> = vec![];
-        let mut i = 0;
-        while i < args.len() {
-            let a = &args[i];
+        // Iterators, not indices: a mutant cannot turn this into an endless
+        // loop that pushes until the machine runs out of memory.
+        let mut it = args.iter();
+        while let Some(a) = it.next() {
             if a == "--" {
-                pos.extend(args[i + 1..].iter().cloned());
+                pos.extend(it.cloned());
                 break;
             }
             if a.starts_with('-') && a != "-" {
                 if let Some((name, val)) = a.split_once('=') {
                     flags.push((name.into(), val.into()));
-                } else if VALUE_FLAGS.contains(&a.as_str()) && i + 1 < args.len() {
-                    flags.push((a.clone(), args[i + 1].clone()));
-                    i += 1;
+                } else if VALUE_FLAGS.contains(&a.as_str())
+                    && let Some(val) = it.next()
+                {
+                    flags.push((a.clone(), val.clone()));
                 } else {
                     flags.push((a.clone(), String::new()));
                 }
             } else {
                 pos.push(a.clone());
             }
-            i += 1;
         }
         Self { pos, flags }
     }
