@@ -4,9 +4,9 @@ expression: "seen(&asked(&g)[0])"
 ---
 --- Touch ID (macOS shows "laplus is trying to" before it) ---
 
-读取 1Password：
+read from 1Password:
 • SA › Server root › server
-会话：proj · 100
-理由：deploy the API
+Session: proj · 100
+Reason: deploy the API
 --- phone ---
-laplus 读取 SA › Server root › server｜proj · 100｜理由 deploy the API
+laplus wants to read SA › Server root › server | session proj · 100 | reason: deploy the API

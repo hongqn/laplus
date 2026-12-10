@@ -444,7 +444,7 @@ fn prompt_shows_reason_session_and_command() {
     let text = p.text(600);
     assert_eq!(
         text,
-        "\n读取 1Password：\n• V › I › a\n会话：proj · 100\n理由：deploy dns"
+        "\nread from 1Password:\n• V › I › a\nSession: proj · 100\nReason: deploy dns"
     );
 }
 
@@ -464,7 +464,7 @@ fn prompt_text_shows_command_only_when_it_says_more() {
     op(&g, S1, &["item", "edit", "I", "--vault", "V", "password=x"]);
     let asked = asked(&g);
     assert!(
-        !asked[0].text(600).contains("命令"),
+        !asked[0].text(600).contains("Command:"),
         "{}",
         asked[0].text(600)
     );
@@ -550,11 +550,14 @@ fn brief_puts_items_first_and_fits_limit() {
         surface: String::new(),
     };
     let b = p.brief(200);
-    assert_eq!(b, "laplus 读取 V › I｜proj · 42e457c0｜理由 deploy");
+    assert_eq!(
+        b,
+        "laplus wants to read V › I | session proj · 42e457c0 | reason: deploy"
+    );
     p.targets = (0..50).map(|i| format!("op://vault/item-{i}")).collect();
     let b = p.brief(200);
     assert!(b.chars().count() <= 200, "{b}");
-    assert!(b.ends_with("｜理由 deploy") && b.contains('…'), "{b}");
+    assert!(b.ends_with(" | reason: deploy") && b.contains('…'), "{b}");
 }
 
 #[test]

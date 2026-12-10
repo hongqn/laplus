@@ -74,13 +74,13 @@ impl Prompt {
     /// The items come first, so a cut-off banner still says what is asked;
     /// when too long, items are cut and the session and reason kept.
     pub fn brief(&self, limit: usize) -> String {
-        let head = format!("laplus {}", self.verb());
-        let mut tail = format!("｜{}", self.session);
+        let head = format!("laplus wants to {}", self.verb());
+        let mut tail = format!(" | session {}", self.session);
         if !self.reason.is_empty() {
-            tail.push_str(&format!("｜理由 {}", self.reason));
+            tail.push_str(&format!(" | reason: {}", self.reason));
         }
         let room = limit.saturating_sub(head.chars().count() + 1 + tail.chars().count());
-        let items = self.targets.join("、");
+        let items = self.targets.join(", ");
         let items: String = if items.chars().count() <= room {
             items
         } else {
@@ -96,15 +96,19 @@ impl Prompt {
     /// it after "laplus is trying to"; the leading newline puts that phrase on
     /// a line of its own.
     pub fn text(&self, limit: usize) -> String {
-        let mut lines = vec![String::new(), format!("{} 1Password：", self.verb())];
+        let what = match self.action {
+            Action::Read => "read from 1Password:",
+            Action::Write => "change 1Password:",
+        };
+        let mut lines = vec![String::new(), what.to_owned()];
         lines.extend(self.targets.iter().map(|t| format!("• {t}")));
-        lines.push(format!("会话：{}", self.session));
+        lines.push(format!("Session: {}", self.session));
         if !self.reason.is_empty() {
-            lines.push(format!("理由：{}", self.reason));
+            lines.push(format!("Reason: {}", self.reason));
         }
         // A write's target is its (masked) command line: do not repeat it.
         if !self.command_is_plain_read() && !self.targets.contains(&self.command) {
-            lines.push(format!("命令：{}", self.command));
+            lines.push(format!("Command: {}", self.command));
         }
         let text = lines.join("\n");
         if text.chars().count() <= limit {
@@ -117,8 +121,8 @@ impl Prompt {
 
     fn verb(&self) -> &'static str {
         match self.action {
-            Action::Read => "读取",
-            Action::Write => "修改",
+            Action::Read => "read",
+            Action::Write => "change",
         }
     }
 

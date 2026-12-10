@@ -49,6 +49,6 @@ lint, model), watch it fail, then fix. The checks above exist because each one c
   every read or write runs on an `Approval`, writes ask every time, and anything unclear is refused.
   The types and tests enforce them; changing those types, the clippy bans or the model's invariants
   needs the owner's yes.
-- Prompt text is Chinese (the owner reads it); code, comments and docs are English.
+- Everything is English: prompts, code, comments and docs.
 - Update README.md when behaviour the user sees changes, and docs/ARCHITECTURE.md when a module's job
   or an invariant changes.

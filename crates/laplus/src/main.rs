@@ -53,7 +53,7 @@ fn main() -> ExitCode {
                 targets: vec!["op://test/laplus-check-away".into()],
                 session: "laplus check-away".into(),
                 cwd: String::new(),
-                reason: "测试离开时的审批，批准即通过（不会读取任何内容）".into(),
+                reason: "test away approval: approving it reads nothing".into(),
                 command: "laplus check-away".into(),
                 workspace: env::var("CMUX_WORKSPACE_ID").unwrap_or_default(),
                 surface: env::var("CMUX_SURFACE_ID").unwrap_or_default(),

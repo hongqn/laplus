@@ -8,6 +8,11 @@ Mac (screen locked, or idle 2 minutes) it is a request on the phone, with
 Approve and Decline buttons, through an *away approver*: a program you choose
 (by default the adapter for [psycommux](https://github.com/hongqn/psycommux)).
 
+![laplus demo: the first read asks for Touch ID, a repeat read does not, a write asks again with its value masked, and away from the Mac the request goes to the phone](docs/demo/demo.svg)
+
+<sub>Items and values are made up.
+Regenerate with `python3 docs/demo/make_demo.py`.</sub>
+
 Background and measurements: [docs/background.md](docs/background.md).
 
 The name: in *Mobile Suit Gundam Unicorn*, the La+ (Laplace) program holds the
