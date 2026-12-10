@@ -3,10 +3,9 @@ source: crates/laplus-core/src/gate/tests.rs
 expression: "seen(&asked(&g)[0])"
 ---
 --- Touch ID (macOS shows "laplus is trying to" before it) ---
-
-read from 1Password:
+read from 1Password for “deploy the API”:
 • SA › Server root › server
+
 Session: proj · 100
-Reason: deploy the API
 --- phone ---
-laplus wants to read SA › Server root › server | session proj · 100 | reason: deploy the API
+laplus: read SA › Server root › server for “deploy the API” (session proj · 100)

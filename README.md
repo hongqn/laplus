@@ -8,7 +8,7 @@ Mac (screen locked, or idle 2 minutes) it is a request on the phone, with
 Approve and Decline buttons, through an *away approver*: a program you choose
 (by default the adapter for [psycommux](https://github.com/hongqn/psycommux)).
 
-![laplus demo: the first read asks for Touch ID, a repeat read does not, a write asks again with its value masked, and away from the Mac the request goes to the phone](docs/demo/demo.svg)
+![laplus demo: without laplus, an agent that needs a secret while you are away waits on a 1Password prompt nobody sees; with laplus the request comes to your phone; at the Mac, Touch ID once per item and session; writes ask every time](docs/demo/demo.svg)
 
 <sub>Items and values are made up.
 Regenerate with `python3 docs/demo/make_demo.py`.</sub>
@@ -56,7 +56,9 @@ agent Bash call ── op (laplus via symlink) ──unix socket──> laplus s
   `claude` exits or after 12 h.
 - An item is `(vault, item)` as written, lower-cased. `op item get X` (no
   vault) and `op://V/X/...` are different keys: an extra prompt, never a bypass.
-- Set `LAPLUS_REASON="..."` on the command to show a reason in the prompt.
+- Set `LAPLUS_REASON="..."` on the command to show a reason in the prompt:
+  "read from 1Password for “deploy”". Without one, the prompt says the agent
+  gave no reason. It is shown on one line, at most 80 characters.
 - Every request is logged to `~/.laplus/audit.jsonl` (no values).
 - laplus runs `op whoami` every 8 min while grants are live, so the app
   authorization does not idle out (10 min).

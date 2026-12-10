@@ -445,7 +445,7 @@ fn psycommux_adapter_passes_brief_timeout_and_location() {
     let seen = fs::read_to_string(seen).unwrap();
     assert!(
         seen.starts_with(
-            "ws1|confirm|--timeout|7|--|laplus wants to read op://V/I | session proj · 1"
+            "ws1|confirm|--timeout|7|--|laplus: read op://V/I, no reason given (session proj · 1)"
         ),
         "{seen}"
     );

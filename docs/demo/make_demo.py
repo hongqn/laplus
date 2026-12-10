@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Generate docs/demo/demo.svg, the README's animated demo (SMIL, no script).
 
-The prompts are laplus's real ones (crates/laplus-core/src/gate/snapshots/);
-items, sessions and values are made up.
+The prompts' words are laplus's real ones (crates/laplus-core/src/gate/snapshots/);
+the layout and colours are the demo's (macOS and psycommux show plain text).
+Items, sessions and values are made up.
 Run: python3 docs/demo/make_demo.py
 """
 
 from html import escape
 from pathlib import Path
 
-T = 29.0  # loop, seconds
+T = 36.9  # loop, seconds
 W, H = 960, 560
 MONO = "ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
 SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
 
-AMBER, GREEN, BLUE, PURPLE = "#f5a524", "#3fb950", "#58a6ff", "#d2a8ff"
+AMBER, GREEN, BLUE, PURPLE, RED = "#f5a524", "#3fb950", "#58a6ff", "#d2a8ff", "#f85149"
 SESSION = "myapp · 3f9a2c1e"
 
 # ------------------------------------------------------------ animation helpers
@@ -190,46 +191,49 @@ def cursor(row, start, end):
 
 
 # ------------------------------------------------------------ the Mac / the phone
-def wallpaper(start, end, locked=False):
+def wallpaper(start, end, away=False):
     parts = [f'<rect x="{PX}" y="{PY}" width="{PW}" height="{PH}" rx="12" fill="url(#wall)"/>']
-    if locked:
+    if away:
         parts += [f'<rect x="{PX}" y="{PY}" width="{PW}" height="{PH}" rx="12" fill="#05070d" opacity="0.72"/>',
-                  f'<rect x="{PX + 16}" y="{PY + 15}" width="11" height="9" rx="2" fill="#c9d1d9"/>',
-                  f'<path d="M{PX + 18} {PY + 15} v-3 a3.5 3.5 0 0 1 7 0 v3" stroke="#c9d1d9" '
-                  f'stroke-width="1.8" fill="none"/>',
-                  text(PX + 34, PY + 24, "Mac locked: you stepped away", size=12.5, fill="#c9d1d9")]
+                  text(PX + 16, PY + 26, "Your Mac · you are away", size=12.5, fill="#c9d1d9")]
     else:
         parts.append(text(PX + 16, PY + PH - 14, "your Mac", size=12, fill="#ffffffb0"))
     return g(start, end, *parts)
 
 
-def touch_id(lines, start, ok_at, end):
-    """macOS's Touch ID dialog: "laplus is trying to" + laplus's text."""
-    x, w = PX + 36, PW - 72
-    h = 120 + len(lines) * 20 + 76
+def touch_id(what, why, items, session, start, ok_at, end):
+    """macOS's Touch ID dialog: "laplus is trying to" + laplus's text, which
+    reads as one sentence (what, and why), then the items, then the session."""
+    x, w = PX + 26, PW - 52
+    h = 112 + len(items) * 21 + 74
     y = PY + (PH - h) / 2
     body = [
         f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="#f2f2f4" filter="url(#shadow)"/>',
-        f'<rect x="{x + w / 2 - 22}" y="{y + 16}" width="44" height="44" rx="10" fill="url(#brand)"/>',
-        text(x + w / 2, y + 45, "La+", size=16, fill="#fff", weight=800, anchor="middle"),
-        text(x + 22, y + 86, "laplus is trying to", size=13.5, fill="#111", weight=700),
+        f'<rect x="{x + 18}" y="{y + 16}" width="34" height="34" rx="8" fill="url(#brand)"/>',
+        text(x + 35, y + 38, "La+", size=12.5, fill="#fff", weight=800, anchor="middle"),
+        text(x + 64, y + 29, "laplus is trying to", size=12, fill="#6e6e73"),
+        text(x + 64, y + 47, what, size=15, fill="#111", weight=800),
+        text(x + 18, y + 74, why, size=14, fill="#a05a00", weight=700),
+        f'<rect x="{x + 14}" y="{y + 84}" width="{w - 28}" height="{len(items) * 21 + 10}" rx="8" '
+        f'fill="#e3e8f0"/>',
     ]
-    for i, s in enumerate(lines):
-        body.append(text(x + 22, y + 108 + i * 20, s, fill="#1d1d1f", weight=700 if i == 0 else 400))
-    fy = y + 108 + len(lines) * 20 + 14
-    rings = "".join(f'<circle cx="{x + 42}" cy="{fy}" r="{r}" fill="none" stroke="#ff375f" stroke-width="1.7" '
-                    f'stroke-dasharray="{r * 2.4} 3.2"/>' for r in (5, 9, 13, 17))
+    for i, s in enumerate(items):
+        body.append(text(x + 24, y + 104 + i * 21, s, size=13, fill="#111", weight=600, font=MONO))
+    my = y + 104 + len(items) * 21 + 12
+    body.append(text(x + 18, my, f"Session: {session}", size=12, fill="#6e6e73"))
+    fy = y + h - 26
+    rings = "".join(f'<circle cx="{x + 34}" cy="{fy}" r="{r}" fill="none" stroke="#ff375f" stroke-width="1.6" '
+                    f'stroke-dasharray="{r * 2.4} 3.2"/>' for r in (4, 8, 12, 16))
     body.append(g(start, ok_at, rings, fade=0.15))
     body.append(g(ok_at, end,
-                  f'<circle cx="{x + 42}" cy="{fy}" r="18" fill="{GREEN}"/>'
-                  f'<path d="M{x + 33} {fy} l6 6 l11 -12" fill="none" stroke="#fff" stroke-width="3.2" '
+                  f'<circle cx="{x + 34}" cy="{fy}" r="16" fill="{GREEN}"/>'
+                  f'<path d="M{x + 26} {fy} l5 5 l10 -11" fill="none" stroke="#fff" stroke-width="3" '
                   f'stroke-linecap="round" stroke-linejoin="round"/>', fade=0.15))
-    body.append(text(x + 72, fy + 4, "Touch ID to allow this", size=12, fill="#555"))
-    by = y + h - 22
-    body += [f'<rect x="{x + w - 186}" y="{by - 15}" width="98" height="23" rx="6" fill="#fff" stroke="#c8c8c8"/>',
-             text(x + w - 137, by + 1, "Use Password…", size=11.5, fill="#111", anchor="middle"),
-             f'<rect x="{x + w - 80}" y="{by - 15}" width="60" height="23" rx="6" fill="#fff" stroke="#c8c8c8"/>',
-             text(x + w - 50, by + 1, "Cancel", size=11.5, fill="#111", anchor="middle")]
+    body.append(text(x + 58, fy + 4, "Touch ID", size=12, fill="#555"))
+    body += [f'<rect x="{x + w - 186}" y="{fy - 12}" width="98" height="23" rx="6" fill="#fff" stroke="#c8c8c8"/>',
+             text(x + w - 137, fy + 4, "Use Password…", size=11.5, fill="#111", anchor="middle"),
+             f'<rect x="{x + w - 80}" y="{fy - 12}" width="62" height="23" rx="6" fill="#fff" stroke="#c8c8c8"/>',
+             text(x + w - 49, fy + 4, "Cancel", size=11.5, fill="#111", anchor="middle")]
     return g(start, end, *body, up=16)
 
 
@@ -247,77 +251,148 @@ def toast(title, sub1, sub2, color, start, end):
 
 
 def phone(start, tap_at, end):
-    fw, fh = 196, 262
-    fx, fy = PX + PW / 2 - fw / 2, PY + PH - fh + 6
-    cy = fy + 52
-    # the real one-line brief, wrapped
-    lines = ["laplus wants to read", "Prod › AWS › secret-key", f"| session {SESSION}", "| reason: deploy"]
+    """psycommux's approval sheet. The label is laplus's one-line brief,
+    "laplus: read Prod › AWS › secret-key for “deploy” (session …)", wrapped."""
+    fw, fh = 206, 268
+    fx, fy = PX + PW / 2 - fw / 2, PY + PH - fh + 4
+    cx, cy, cw = fx + 12, fy + 44, fw - 24
     body = [f'<rect x="{fx}" y="{fy}" width="{fw}" height="{fh + 30}" rx="30" fill="#0b0b0f" '
             f'stroke="#8b949e" stroke-width="2.5"/>',
-            f'<rect x="{fx + fw / 2 - 32}" y="{fy + 12}" width="64" height="16" rx="8" fill="#000"/>',
-            f'<rect x="{fx + 12}" y="{cy}" width="{fw - 24}" height="162" rx="16" fill="#26282e"/>',
-            f'<rect x="{fx + 24}" y="{cy + 12}" width="18" height="18" rx="5" fill="url(#brand)"/>',
-            text(fx + 33, cy + 26, "+", size=13, fill="#fff", weight=800, anchor="middle"),
-            text(fx + 50, cy + 25, "laplus · now", size=11, fill="#8b949e")]
-    for i, s in enumerate(lines):
-        body.append(text(fx + 24, cy + 54 + i * 18, s, size=12, fill="#f0f6fc", weight=700 if i < 2 else 400))
-    by = cy + 122
-    body += [f'<rect x="{fx + 22}" y="{by}" width="72" height="28" rx="9" fill="#238636"/>',
-             text(fx + 58, by + 19, "Approve", size=12.5, fill="#fff", weight=700, anchor="middle"),
-             f'<rect x="{fx + fw - 94}" y="{by}" width="72" height="28" rx="9" fill="#da3633"/>',
-             text(fx + fw - 58, by + 19, "Decline", size=12.5, fill="#fff", weight=700, anchor="middle"),
-             f'<circle cx="{fx + 58}" cy="{by + 14}" r="4" fill="none" stroke="#fff" stroke-width="3" opacity="0">'
+            f'<rect x="{fx + fw / 2 - 30}" y="{fy + 11}" width="60" height="15" rx="7.5" fill="#000"/>',
+            f'<rect x="{cx}" y="{cy}" width="{cw}" height="190" rx="16" fill="#1f2228" stroke="#30363d"/>',
+            text(cx + 14, cy + 22, "✋ Approval requested", size=11, fill="#8b949e", weight=600),
+            text(cx + 14, cy + 46, "laplus: read", size=15, fill="#f0f6fc", weight=800),
+            f'<rect x="{cx + 10}" y="{cy + 55}" width="{cw - 20}" height="26" rx="7" fill="#2d333b"/>',
+            text(cx + 18, cy + 73, "Prod › AWS › secret-key", size=11, fill="#f0f6fc", weight=700, font=MONO),
+            text(cx + 14, cy + 102, "for “deploy”", size=14.5, fill=AMBER, weight=700),
+            text(cx + 14, cy + 121, f"(session {SESSION})", size=11, fill="#8b949e")]
+    by = cy + 144
+    body += [f'<rect x="{cx + 10}" y="{by}" width="{cw / 2 - 15}" height="32" rx="10" fill="#da3633"/>',
+             text(cx + 10 + (cw / 2 - 15) / 2, by + 21, "Decline", size=13, fill="#fff", weight=700, anchor="middle"),
+             f'<rect x="{cx + cw / 2 + 5}" y="{by}" width="{cw / 2 - 15}" height="32" rx="10" fill="#238636"/>',
+             text(cx + cw * 0.75 - 5, by + 21, "Approve", size=13, fill="#fff", weight=700, anchor="middle"),
+             f'<circle cx="{cx + cw * 0.75 - 5}" cy="{by + 16}" r="4" fill="none" stroke="#fff" stroke-width="3" '
+             f'opacity="0">'
              + track("opacity", [(tap_at, 0), (tap_at + 0.05, 0.9), (tap_at + 0.7, 0)])
              + track("r", [(tap_at, 4), (tap_at + 0.7, 34)]) + "</circle>"]
     return f'<g clip-path="url(#panel)">{g(start, end, *body, up=60)}</g>'
 
 
 # ------------------------------------------------------------ captions and progress
-STEPS = ["Ask once", "Then no prompts", "Writes ask every time", "Away? Use your phone"]
+STEPS = ["Away: agent stuck", "Approve on your phone", "At the Mac: Touch ID", "Once per item", "Writes always ask"]
 
 
-def caption(s, start, end):
-    return g(start, end, text(W / 2, CAP_Y, s, size=19, fill="#f0f6fc", weight=600, anchor="middle"), up=8)
+def caption(s, start, end, with_laplus=True):
+    mode, color = ("WITH LAPLUS", GREEN) if with_laplus else ("WITHOUT LAPLUS", RED)
+    return g(start, end,
+             f'<text x="{W / 2}" y="{CAP_Y}" font-family="{SANS}" text-anchor="middle" xml:space="preserve">'
+             f'<tspan font-size="14" font-weight="800" fill="{color}" letter-spacing="1.5">{mode}</tspan>'
+             f'<tspan font-size="19" font-weight="600" fill="#f0f6fc">   {escape(s)}</tspan></text>', up=8)
 
 
 def progress(bounds):
-    seg = (W - 48 - 3 * 12) / 4
+    n = len(STEPS)
+    seg = (W - 48 - (n - 1) * 12) / n
     parts = []
     for i, (label, (a, b)) in enumerate(zip(STEPS, bounds)):
         x = 24 + i * (seg + 12)
+        fill = RED if i == 0 else "url(#brand)"
         parts.append(f'<rect x="{x}" y="{BAR_Y}" width="{seg}" height="5" rx="2.5" fill="#21262d"/>')
-        parts.append(f'<rect x="{x}" y="{BAR_Y}" height="5" rx="2.5" fill="url(#brand)" width="0">'
+        parts.append(f'<rect x="{x}" y="{BAR_Y}" height="5" rx="2.5" fill="{fill}" width="0">'
                      + track("width", [(a, 0), (b, seg), (T - 0.4, seg), (T - 0.39, 0)]) + "</rect>")
         parts.append(f'<text x="{x}" y="{BAR_Y + 27}" font-family="{SANS}" font-size="13.5" font-weight="600" '
-                     f'fill="#6e7681">{i + 1}  {escape(label)}'
+                     f'fill="#6e7681">{escape(label)}'
                      + track("fill", [(a - 0.01, "#6e7681"), (a, "#f0f6fc"), (b, "#f0f6fc"), (b + 0.01, "#6e7681")],
                              "discrete") + "</text>")
     return "".join(parts)
 
 
+def op_prompt(start, end):
+    """1Password's own dialog, on a Mac nobody is at. It names the app, never the item."""
+    x, w, h = PX + 56, PW - 112, 150
+    y = PY + 58
+    rings = "".join(f'<circle cx="{x + w / 2}" cy="{y + 122}" r="{r}" fill="none" stroke="#ff375f" '
+                    f'stroke-width="1.6" stroke-dasharray="{r * 2.4} 3"/>' for r in (4, 8, 12, 16))
+    return g(start, end,
+             f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="#f2f2f4" stroke="#c8c8c8" '
+             f'filter="url(#shadow)"/>',
+             f'<circle cx="{x + w / 2}" cy="{y + 32}" r="17" fill="#6e7681"/>',
+             f'<circle cx="{x + w / 2}" cy="{y + 28}" r="5" fill="none" stroke="#fff" stroke-width="2.5"/>',
+             f'<path d="M{x + w / 2} {y + 33} v9" stroke="#fff" stroke-width="2.5" stroke-linecap="round"/>',
+             text(x + w / 2, y + 72, "claude wants to use 1Password CLI", size=13, fill="#111", weight=700,
+                  anchor="middle"),
+             text(x + w / 2, y + 91, "Account: my.1password.com", size=12, fill="#555", anchor="middle"),
+             rings,
+             text(PX + PW / 2, y + h + 34, "Nobody is here to answer it.", size=14, fill="#ffb3ad", weight=600,
+                  anchor="middle"),
+             up=14)
+
+
 # ------------------------------------------------------------ timeline
 INTRO = 3.2
-S1, S2, S3, S4, END = INTRO, 10.6, 14.6, 21.0, T - 0.3
+A = INTRO        # without laplus, away
+P = A + 7.4      # with laplus, away: the phone
+S1 = P + 7.6     # at the Mac: Touch ID
+S2 = S1 + 7.0    # same item again
+S3 = S2 + 4.0    # a write
+END = T - 0.3
+assert S3 + 7.4 <= END, (S3, END)
 VALUE = "ghp_••••••••••••••••••••••••••"
+KEY = "••••••••••••••••••••••••••••••••••••••••"
 
-# 1: the first read asks
+out.append(wallpaper(0, S1, away=True))
+out.append(wallpaper(S1, T))
+
+# A: without laplus, away from the Mac
+out.append(g(A, P, f'<rect x="{NODES["laplus"] - 106}" y="{NY - 29}" width="212" height="58" rx="14" '
+                   f'fill="#0a0d13" opacity="0.82"/>'))
+out.append(status("NOT INSTALLED", RED, A, P))
+c = A + 0.4
+out.append(typed(0, "op read op://Prod/AWS/secret-key", c, 0.8, P))
+out.append(packet("agent", "op", c + 0.9, c + 1.4, RED))
+out.append(op_prompt(c + 1.4, P - 0.1))
+out.append(cursor(1, c + 1.4, c + 2.0))
+for i, clock in enumerate(("0:30", "1:00", "1:30", "2:00")):
+    out.append(line(1, f"waiting for 1Password… {clock}", c + 2.0 + i * 0.7, c + 2.7 + i * 0.7, "#8b949e"))
+out.append(line(1, "Error: Command timed out after 2m 0s", c + 4.8, P, RED))
+out.append(line(3, "● The AWS key needs your approval in", c + 5.5, P, "#e6edf3"))
+out.append(line(4, "  1Password. Stopping until you're back.", c + 5.5, P, "#e6edf3"))
+out.append(caption("You step away; the agent waits on a prompt nobody sees.", A, P, with_laplus=False))
+
+# P: with laplus, away from the Mac: the phone
+c = P + 0.4
+out.append(typed(0, "LAPLUS_REASON=deploy \\", c, 0.6, S1))
+out.append(typed(1, "  op read op://Prod/AWS/secret-key", c + 0.6, 0.8, S1, prompt=False))
+ask = c + 1.5
+tap = ask + 2.6
+out.append(cursor(2, ask, tap + 1.4))
+out.append(phone(ask + 0.5, tap, S1 - 0.1))
+out.append(status("ASKING YOUR PHONE", AMBER, ask + 0.5, tap + 0.3))
+out.append(halo(AMBER, ask + 0.5, tap + 0.3))
+p, landed = trip(ask, tap + 0.3)
+out += p
+out.append(status("ALLOWED", GREEN, tap + 0.3, S1))
+out.append(line(2, KEY, landed, S1, PURPLE))
+out.append(line(4, "● Got it. Deploying to prod…", landed + 0.4, S1, GREEN))
+out.append(caption("The request comes to your phone. One tap, and the agent goes on.", P, S1))
+
+# S1: at the Mac, the first read asks with Touch ID
 c = S1 + 0.3
-out.append(wallpaper(0, S4))
 out.append(typed(0, 'LAPLUS_REASON="tag the release" \\', c, 0.9, S3))
 out.append(typed(1, "  op read op://Dev/GitHub/token", c + 0.9, 0.8, S3, prompt=False))
 ask = c + 1.75
 out.append(cursor(2, ask, ask + 4.0))
-out.append(touch_id(["read from 1Password:", "• Dev › GitHub › token", f"Session: {SESSION}",
-                     "Reason: tag the release"], ask + 0.5, ask + 2.6, ask + 3.2))
+out.append(touch_id("read from 1Password", "for “tag the release”:", ["• Dev › GitHub › token"], SESSION,
+                   ask + 0.5, ask + 2.6, ask + 3.2))
 out.append(status("ASKING YOU", AMBER, ask + 0.5, ask + 3.0))
 out.append(halo(AMBER, ask + 0.5, ask + 3.0))
 p, landed = trip(ask, ask + 3.0)
 out += p
 out.append(status("ALLOWED", GREEN, ask + 3.0, S2))
 out.append(line(2, VALUE, landed, S3, PURPLE))
-out.append(caption("Your agent reads a secret. laplus asks you first: which item, which session, why.", S1, S2))
+out.append(caption("At your Mac: Touch ID says what is read, and why.", S1, S2))
 
-# 2: same session, same item
+# S2: same session, same item
 c = S2 + 0.3
 out.append(typed(4, "op read op://Dev/GitHub/token", c, 0.8, S3))
 p, landed = trip(c + 0.85, None, BLUE, BLUE)
@@ -325,56 +400,41 @@ out += p
 out.append(status("ALREADY APPROVED", BLUE, c + 1.35, S3))
 out.append(toast("No prompt", "Dev › GitHub › token stays approved", "for this agent session", BLUE, c + 1.35, S3))
 out.append(line(5, VALUE, landed, S3, PURPLE))
-out.append(caption("Same session, same item: approved once, no more prompts.", S2, S3))
+out.append(caption("Same session, same item: no more prompts.", S2, S3))
 
-# 3: a write
+# S3: a write
 c = S3 + 0.3
-out.append(typed(0, "op item edit GitHub --vault Dev \\", c, 0.9, S4))
-out.append(typed(1, "  password=hunter2", c + 0.9, 0.5, S4, prompt=False))
-ask = c + 1.5
-out.append(cursor(2, ask, ask + 4.0))
-out.append(touch_id(["change 1Password:", "• op item edit GitHub --vault Dev", "   password=***",
-                     f"Session: {SESSION}"], ask + 0.5, ask + 2.6, ask + 3.2))
+out.append(typed(0, 'LAPLUS_REASON="rotate the token" \\', c, 0.8, END))
+out.append(typed(1, "  op item edit GitHub --vault Dev \\", c + 0.8, 0.8, END, prompt=False))
+out.append(typed(2, "  password=hunter2", c + 1.6, 0.4, END, prompt=False))
+ask = c + 2.1
+out.append(cursor(3, ask, ask + 4.0))
+out.append(touch_id("change 1Password", "for “rotate the token”:",
+                   ["• op item edit GitHub --vault Dev", "  password=***"], SESSION,
+                   ask + 0.5, ask + 2.6, ask + 3.2))
 out.append(status("ASKING YOU", AMBER, ask + 0.5, ask + 3.0))
 out.append(halo(AMBER, ask + 0.5, ask + 3.0))
 p, landed = trip(ask, ask + 3.0)
 out += p
-out.append(status("ALLOWED", GREEN, ask + 3.0, S4))
-for i, s in enumerate(("ID:     ••••••••••••••••••••••••••", "Title:  GitHub", "Vault:  Dev")):
-    out.append(line(2 + i, s, landed, S4, "#8b949e"))
-out.append(caption("Writes ask every time, and the new value never shows in the prompt.", S3, S4))
+out.append(status("ALLOWED", GREEN, ask + 3.0, END))
+for i, row in enumerate(("ID:     ••••••••••••••••••••••••••", "Title:  GitHub", "Vault:  Dev")):
+    out.append(line(3 + i, row, landed, END, "#8b949e"))
+out.append(caption("Writes ask every time, with the value masked.", S3, END))
 
-# 4: away from the Mac
-c = S4 + 0.5
-out.append(wallpaper(S4, END, locked=True))
-out.append(typed(0, "LAPLUS_REASON=deploy \\", c, 0.6, END))
-out.append(typed(1, "  op read op://Prod/AWS/secret-key", c + 0.6, 0.8, END, prompt=False))
-ask = c + 1.5
-tap = ask + 2.6
-out.append(cursor(2, ask, tap + 1.4))
-out.append(phone(ask + 0.5, tap, END))
-out.append(status("ASKING YOUR PHONE", AMBER, ask + 0.5, tap + 0.3))
-out.append(halo(AMBER, ask + 0.5, tap + 0.3))
-p, landed = trip(ask, tap + 0.3)
-out += p
-out.append(status("ALLOWED", GREEN, tap + 0.3, END))
-out.append(line(2, "••••••••••••••••••••••••••••••••••••••••", landed, END, PURPLE))
-out.append(caption("Away from your Mac? The request comes to your phone.", S4, END))
-
-out.append(progress([(S1, S2), (S2, S3), (S3, S4), (S4, T - 0.4)]))
+out.append(progress([(A, P), (P, S1), (S1, S2), (S2, S3), (S3, T - 0.4)]))
 
 # the title card, over everything
 out.append(f'<g>{window(0, INTRO, 0.5)}'
            f'<rect width="{W}" height="{H}" rx="16" fill="url(#intro)"/>'
-           + text(W / 2, 240, "laplus", size=80, fill="url(#brand)", weight=800, anchor="middle",
+           + text(W / 2, 236, "laplus", size=80, fill="url(#brand)", weight=800, anchor="middle",
                   extra='letter-spacing="-2"')
-           + text(W / 2, 294, "Your coding agent asks before it touches your 1Password.", size=23,
+           + text(W / 2, 292, "Approve your coding agent's 1Password access from your phone.", size=23,
                   fill="#e6edf3", weight=500, anchor="middle")
-           + text(W / 2, 328, "Touch ID at your Mac · a tap on your phone when you are away", size=15,
-                  fill="#8b949e", anchor="middle")
+           + text(W / 2, 328, "A tap on your phone when you're away · Touch ID at your Mac · every item named",
+                  size=15, fill="#8b949e", anchor="middle")
            + "</g>")
 
-svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="laplus demo: an agent's first read of a 1Password item asks for Touch ID; a repeat read in the same session does not; writes ask every time with values masked; away from the Mac the request goes to the phone">
+svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" aria-label="laplus demo: without laplus, an agent that needs a 1Password secret while you are away waits on a prompt nobody sees; with laplus the request comes to your phone; at the Mac, Touch ID once per item and session; writes ask every time">
 <defs>
 <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#58a6ff"/><stop offset="1" stop-color="#bc8cff"/></linearGradient>
 <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1f3b8f"/><stop offset="0.55" stop-color="#5b2a9b"/><stop offset="1" stop-color="#b03a7a"/></linearGradient>

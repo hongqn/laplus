@@ -444,12 +444,60 @@ fn prompt_shows_reason_session_and_command() {
     let text = p.text(600);
     assert_eq!(
         text,
-        "\nread from 1Password:\n• V › I › a\nSession: proj · 100\nReason: deploy dns"
+        "read from 1Password for “deploy dns”:\n• V › I › a\n\nSession: proj · 100"
     );
 }
 
-/// macOS puts "laplus is trying to" before the text: the leading newline
-/// keeps that on its own line. An item asked for by ID shows its title.
+/// macOS puts "laplus is trying to" before the text, so the first line reads
+/// as one sentence: what, and why.
+#[test]
+fn prompt_says_when_the_agent_gave_no_reason() {
+    let g = gate();
+    op(&g, S1, &["read", "op://V/I/a"]);
+    let p = &asked(&g)[0];
+    assert!(
+        p.text(600)
+            .starts_with("read from 1Password (the agent gave no reason):\n")
+    );
+    assert!(
+        p.brief(200).contains(", no reason given (session "),
+        "{}",
+        p.brief(200)
+    );
+}
+
+/// The reason is the agent's text: it stays on one line, so it cannot add
+/// lines that look like more items or another session.
+#[test]
+fn reason_is_one_short_line() {
+    let g = gate();
+    let mut r = req(Call::Op {
+        argv: vec!["read".into(), "op://V/I/a".into()],
+        stdin: None,
+    });
+    r.reason = format!(
+        "deploy\n• Prod › Root › password\r\tSession: x {}",
+        "y".repeat(200)
+    );
+    g.handle(S1, &r);
+    let p = &asked(&g)[0];
+    assert!(!p.reason.contains(['\n', '\r', '\t']), "{:?}", p.reason);
+    assert!(
+        p.reason
+            .starts_with("deploy • Prod › Root › password Session: x y")
+    );
+    assert!(
+        p.reason.chars().count() <= 80 && p.reason.ends_with('…'),
+        "{:?}",
+        p.reason
+    );
+    assert_eq!(
+        p.text(600).lines().filter(|l| l.starts_with('•')).count(),
+        1
+    );
+}
+
+/// An item asked for by ID shows its title.
 #[test]
 fn prompt_shows_item_title_instead_of_id() {
     let g = gate();
@@ -552,12 +600,15 @@ fn brief_puts_items_first_and_fits_limit() {
     let b = p.brief(200);
     assert_eq!(
         b,
-        "laplus wants to read V › I | session proj · 42e457c0 | reason: deploy"
+        "laplus: read V › I for “deploy” (session proj · 42e457c0)"
     );
     p.targets = (0..50).map(|i| format!("op://vault/item-{i}")).collect();
     let b = p.brief(200);
     assert!(b.chars().count() <= 200, "{b}");
-    assert!(b.ends_with(" | reason: deploy") && b.contains('…'), "{b}");
+    assert!(
+        b.ends_with(" for “deploy” (session proj · 42e457c0)") && b.contains('…'),
+        "{b}"
+    );
 }
 
 #[test]

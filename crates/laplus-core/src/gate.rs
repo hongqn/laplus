@@ -70,53 +70,46 @@ pub struct Prompt {
 }
 
 impl Prompt {
-    /// A one-line summary for a phone notification, at most `limit` characters.
-    /// The items come first, so a cut-off banner still says what is asked;
-    /// when too long, items are cut and the session and reason kept.
+    /// A one-line summary for a phone notification, at most `limit` characters:
+    /// "laplus: read V › I › f for “deploy” (session proj · 42e457c0)". The items
+    /// come first, so a cut-off banner still says what is asked; when too long,
+    /// items are cut and the reason and session kept.
     pub fn brief(&self, limit: usize) -> String {
-        let head = format!("laplus wants to {}", self.verb());
-        let mut tail = format!(" | session {}", self.session);
-        if !self.reason.is_empty() {
-            tail.push_str(&format!(" | reason: {}", self.reason));
-        }
-        let room = limit.saturating_sub(head.chars().count() + 1 + tail.chars().count());
-        let items = self.targets.join(", ");
-        let items: String = if items.chars().count() <= room {
-            items
+        let head = format!("laplus: {}", self.verb());
+        let why = if self.reason.is_empty() {
+            ", no reason given".to_owned()
         } else {
-            let mut cut: String = items.chars().take(room.saturating_sub(1)).collect();
-            cut.push('…');
-            cut
+            format!(" for “{}”", self.reason)
         };
+        let tail = format!("{why} (session {})", self.session);
+        let room = limit.saturating_sub(head.chars().count() + 1 + tail.chars().count());
+        let items = cut(&self.targets.join(", "), room);
         let text = format!("{head} {items}{tail}");
         text.chars().take(limit).collect()
     }
 
     /// The text of the approval dialog, cut to `limit` characters. macOS shows
-    /// it after "laplus is trying to"; the leading newline puts that phrase on
-    /// a line of its own.
+    /// it after "laplus is trying to", so the first line reads as one sentence
+    /// saying what and why; the items follow, then where the request comes from.
     pub fn text(&self, limit: usize) -> String {
         let what = match self.action {
-            Action::Read => "read from 1Password:",
-            Action::Write => "change 1Password:",
+            Action::Read => "read from 1Password",
+            Action::Write => "change 1Password",
         };
-        let mut lines = vec![String::new(), what.to_owned()];
+        let why = if self.reason.is_empty() {
+            " (the agent gave no reason)".to_owned()
+        } else {
+            format!(" for “{}”", self.reason)
+        };
+        let mut lines = vec![format!("{what}{why}:")];
         lines.extend(self.targets.iter().map(|t| format!("• {t}")));
+        lines.push(String::new());
         lines.push(format!("Session: {}", self.session));
-        if !self.reason.is_empty() {
-            lines.push(format!("Reason: {}", self.reason));
-        }
         // A write's target is its (masked) command line: do not repeat it.
         if !self.command_is_plain_read() && !self.targets.contains(&self.command) {
             lines.push(format!("Command: {}", self.command));
         }
-        let text = lines.join("\n");
-        if text.chars().count() <= limit {
-            return text;
-        }
-        let mut cut: String = text.chars().take(limit.saturating_sub(1)).collect();
-        cut.push('…');
-        cut
+        cut(&lines.join("\n"), limit)
     }
 
     fn verb(&self) -> &'static str {
@@ -134,6 +127,33 @@ impl Prompt {
                 .iter()
                 .any(|p| self.command.starts_with(p))
     }
+}
+
+/// `s`, or its first `limit - 1` characters and "…".
+fn cut(s: &str, limit: usize) -> String {
+    if s.chars().count() <= limit {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Longest reason shown, in characters.
+const REASON_LIMIT: usize = 80;
+
+/// The agent's reason as the owner sees it: one line (line breaks, tabs and
+/// other control characters become single spaces, so it cannot pose as more
+/// items or another session), at most [`REASON_LIMIT`] characters.
+fn one_line(reason: &str) -> String {
+    let spaced: String = reason
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    cut(
+        &spaced.split_whitespace().collect::<Vec<_>>().join(" "),
+        REASON_LIMIT,
+    )
 }
 
 /// A target as shown to the owner: `op://V/I/f` becomes `V › I › f`.
@@ -582,7 +602,7 @@ impl<H: Host> Gate<H> {
                 self.host.describe(&ctx.session)
             },
             cwd: ctx.cwd.to_owned(),
-            reason: ctx.reason.to_owned(),
+            reason: one_line(ctx.reason),
             command: command.to_owned(),
             workspace: ctx
                 .env

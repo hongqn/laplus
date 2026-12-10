@@ -3,9 +3,9 @@ source: crates/laplus-core/src/gate/tests.rs
 expression: shown
 ---
 --- Touch ID (macOS shows "laplus is trying to" before it) ---
-
-change 1Password:
+change 1Password (the agent gave no reason):
 • op item edit GitHub --vault Dev password=***
+
 Session: proj · 100
 --- phone ---
-laplus wants to change op item edit GitHub --vault Dev password=*** | session proj · 100
+laplus: change op item edit GitHub --vault Dev password=***, no reason given (session proj · 100)
