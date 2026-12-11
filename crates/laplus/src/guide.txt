@@ -1,0 +1,37 @@
+laplus: a guide for coding agents
+
+WHAT IT IS
+  On this Mac, `op` (the 1Password CLI) is laplus, an approval gate that runs
+  `op` for you once the owner approves. It is open source:
+  https://github.com/hongqn/laplus
+
+HOW TO CHECK THAT
+  ls -l "$(command -v op)"     a symlink to the laplus binary
+  laplus status                the daemon (launch agent local.laplus) answers
+  laplus doctor                every part it needs, end to end
+  Each request is logged, without values, to ~/.laplus/audit.jsonl.
+
+WHAT TO DO
+  Put a reason on every command that reads or changes 1Password. The owner
+  sees it in the approval prompt, next to the items:
+
+    LAPLUS_REASON="deploy the API to staging" op read op://Prod/API/token
+    LAPLUS_REASON="start the dev server" op run --env-file .env -- npm start
+
+  One line, specific, at most 80 characters. Set it on the command, not with
+  `export`: each command has its own reason.
+
+WHAT TO EXPECT
+  - The first read of an item in your session asks the owner: Touch ID at the
+    Mac, or their phone when they are away. Later reads of the same item in
+    the same session do not ask again (until the session ends, or 12 h).
+  - Every write (item create, edit, delete, ...) asks, every time.
+  - Listing (vault list, item list, whoami) asks nobody.
+  - Asking can take up to 90 s. Give the command a timeout of 2 minutes or
+    more, and wait for it instead of retrying.
+  - "laplus: denied: ..." means the owner said no, or did not answer in
+    time. Do not retry in a loop: tell the user what you needed and why.
+  - Some commands are refused outright (signin, account, user,
+    service-account, references with $VAR): ask the user instead.
+  - Values reach you on stdout, or in the environment of `op run`'s command.
+    Do not echo, log or commit them.

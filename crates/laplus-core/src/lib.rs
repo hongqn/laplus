@@ -27,6 +27,6 @@ pub mod refs;
 pub mod secret;
 pub mod wire;
 
-pub use gate::{Action, Answer, AuditEntry, Gate, Host, OpOutput, Prompt, Session};
+pub use gate::{Action, Answer, AuditEntry, Gate, Host, NO_REASON_NOTE, OpOutput, Prompt, Session};
 pub use policy::ItemKey;
 pub use secret::Secret;

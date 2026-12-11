@@ -59,6 +59,11 @@ agent Bash call ── op (laplus via symlink) ──unix socket──> laplus s
 - Set `LAPLUS_REASON="..."` on the command to show a reason in the prompt:
   "read from 1Password for “deploy”". Without one, the prompt says the agent
   gave no reason. It is shown on one line, at most 80 characters.
+- An agent that asks without a reason is told so on that call's stderr (in full once per
+  session, then in one line): that `op` is laplus, how to set `LAPLUS_REASON`, and to run
+  `laplus guide`, which says what laplus is, how to check it (the `op` symlink, `laplus status`,
+  the audit log, this repository) and how to work with it (timeouts, denials, what asks and what
+  does not). Agents learn to give reasons on their own.
 - Every request is logged to `~/.laplus/audit.jsonl` (no values).
 - laplus runs `op whoami` every 8 min while grants are live, so the app
   authorization does not idle out (10 min).
@@ -76,8 +81,11 @@ What has to hold for agents to use 1Password while you are out:
 - **The away approver works.** `~/.local/laplus/bin/away-approver` (or `LAPLUS_AWAY_APPROVER`)
   gets the request as JSON on stdin and exits 0 to approve, 1 to decline; it is killed after the
   timeout, which must withdraw the request. Contract: `crates/laplus/src/away.rs`. `cargo xtask
-  install` puts the psycommux adapter (`adapters/psycommux.sh`) there unless a file exists; it needs
-  psycommux running (from a cmux terminal) and the phone subscribed. Check with `laplus check-away`.
+  install` puts the psycommux adapter (`adapters/psycommux.sh`) there unless a file exists (delete
+  it to take a newer adapter); it needs psycommux running (from a cmux terminal), a psycommux whose
+  `confirm` takes `--headline`, `--item`, `--reason` and `--detail` (the phone shows what, which
+  items, why and from where as separate layers), and the phone subscribed. Check with `laplus
+  check-away`.
   Approve in time: the whole approval of a request (Touch ID up to 60 s, then the phone) ends
   `LAPLUS_APPROVAL_BUDGET` (90 s) after it arrived, so with `op` (up to 20 s) the agent hears back
   before its 2-minute Bash timeout. A request approved after the agent gave up is not run.

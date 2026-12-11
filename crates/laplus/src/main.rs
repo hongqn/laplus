@@ -10,11 +10,12 @@ use laplus::macos::touchid;
 use laplus::{daemon, shim};
 
 const USAGE: &str = "\
-usage: laplus [serve|status|doctor|check-away]
+usage: laplus [serve|status|doctor|check-away|guide]
   serve        run the daemon (default; launchd runs this)
   status       check that the daemon is reachable
   doctor       check everything laplus needs, end to end (op, PATH, phone)
   check-away   send a test request through the away approver (approve it)
+  guide        what laplus is and how coding agents work with it
 Invoked as `op` (symlink), laplus is the op shim.";
 
 fn main() -> ExitCode {
@@ -92,6 +93,10 @@ fn main() -> ExitCode {
                 ExitCode::from(3)
             }
         },
+        Some("guide") => {
+            print!("{}", include_str!("guide.txt"));
+            ExitCode::SUCCESS
+        }
         Some("-h" | "--help" | "help") => {
             println!("{USAGE}");
             ExitCode::SUCCESS

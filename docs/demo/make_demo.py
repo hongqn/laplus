@@ -251,22 +251,24 @@ def toast(title, sub1, sub2, color, start, end):
 
 
 def phone(start, tap_at, end):
-    """psycommux's approval sheet. The label is laplus's one-line brief,
-    "laplus: read Prod › AWS › secret-key for “deploy” (session …)", wrapped."""
+    """psycommux's approval sheet, in the layers laplus sends: headline,
+    items, reason, details (adapters/psycommux.sh)."""
     fw, fh = 206, 268
     fx, fy = PX + PW / 2 - fw / 2, PY + PH - fh + 4
-    cx, cy, cw = fx + 12, fy + 44, fw - 24
+    cx, cy, cw = fx + 12, fy + 40, fw - 24
     body = [f'<rect x="{fx}" y="{fy}" width="{fw}" height="{fh + 30}" rx="30" fill="#0b0b0f" '
             f'stroke="#8b949e" stroke-width="2.5"/>',
             f'<rect x="{fx + fw / 2 - 30}" y="{fy + 11}" width="60" height="15" rx="7.5" fill="#000"/>',
-            f'<rect x="{cx}" y="{cy}" width="{cw}" height="190" rx="16" fill="#1f2228" stroke="#30363d"/>',
-            text(cx + 14, cy + 22, "✋ Approval requested", size=11, fill="#8b949e", weight=600),
-            text(cx + 14, cy + 46, "laplus: read", size=15, fill="#f0f6fc", weight=800),
-            f'<rect x="{cx + 10}" y="{cy + 55}" width="{cw - 20}" height="26" rx="7" fill="#2d333b"/>',
-            text(cx + 18, cy + 73, "Prod › AWS › secret-key", size=11, fill="#f0f6fc", weight=700, font=MONO),
-            text(cx + 14, cy + 102, "for “deploy”", size=14.5, fill=AMBER, weight=700),
-            text(cx + 14, cy + 121, f"(session {SESSION})", size=11, fill="#8b949e")]
-    by = cy + 144
+            f'<rect x="{cx}" y="{cy}" width="{cw}" height="206" rx="16" fill="#1f2228" stroke="#30363d"/>',
+            text(cx + 14, cy + 21, "APPROVAL REQUESTED", size=9.5, fill=AMBER, weight=700,
+                 extra='letter-spacing="0.6"'),
+            text(cx + 14, cy + 45, "laplus: read", size=16, fill="#f0f6fc", weight=800),
+            f'<rect x="{cx + 10}" y="{cy + 54}" width="{cw - 20}" height="26" rx="7" fill="#2d333b"/>',
+            text(cx + 18, cy + 72, "Prod › AWS › secret-key", size=11, fill="#f0f6fc", weight=700, font=MONO),
+            text(cx + 14, cy + 99, "REASON", size=9, fill="#8b949e", weight=700, extra='letter-spacing="0.6"'),
+            text(cx + 14, cy + 117, "deploy", size=15, fill=AMBER, weight=700),
+            text(cx + 14, cy + 138, f"Session: {SESSION}", size=11, fill="#8b949e")]
+    by = cy + 158
     body += [f'<rect x="{cx + 10}" y="{by}" width="{cw / 2 - 15}" height="32" rx="10" fill="#da3633"/>',
              text(cx + 10 + (cw / 2 - 15) / 2, by + 21, "Decline", size=13, fill="#fff", weight=700, anchor="middle"),
              f'<rect x="{cx + cw / 2 + 5}" y="{by}" width="{cw / 2 - 15}" height="32" rx="10" fill="#238636"/>',

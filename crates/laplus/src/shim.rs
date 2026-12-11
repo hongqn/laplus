@@ -240,8 +240,9 @@ fn op_run(cfg: &Config, route: &Route, argv: &[String]) -> io::Result<ExitCode> 
     if !refs.is_empty() {
         let command: String = format!("op {}", argv.join(" ")).chars().take(300).collect();
         let resp = call(route, Call::Resolve { refs, command })?;
+        // A denial, or a note for the agent before the program starts.
+        io::stderr().write_all(&resp.stderr)?;
         if resp.rc != 0 {
-            io::stderr().write_all(&resp.stderr)?;
             return Ok(exit_code(resp.rc));
         }
         for v in vars.values_mut() {

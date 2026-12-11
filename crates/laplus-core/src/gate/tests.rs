@@ -846,7 +846,11 @@ fn op_failure_keeps_rc_and_stderr() {
     let g = gate();
     let r = op(&g, S1, &["read", "op://V/I/fail"]);
     assert_eq!(r.rc, 1);
-    assert_eq!(r.stderr_text(), "boom");
+    assert_eq!(r.stderr_text().lines().next(), Some("boom"));
+    assert!(
+        r.stderr_text().starts_with("boom\nlaplus: note"),
+        "the note starts its own line"
+    );
 }
 
 #[test]
@@ -919,4 +923,55 @@ fn inject_reports_other_write_errors_as_they_are() {
         "{}",
         r.stderr_text()
     );
+}
+
+/// An agent that asks without a reason learns, on that call, that laplus
+/// gates `op`, how to give a reason, and where to check what laplus is.
+#[test]
+fn asking_without_a_reason_tells_the_agent_how_to_give_one() {
+    let g = gate();
+    let note = |r: &Response| r.stderr_text().contains("LAPLUS_REASON=");
+    let first = op(&g, S1, &["read", "op://V/I/a"]);
+    assert_eq!(first.rc, 0);
+    let text = first.stderr_text();
+    assert!(note(&first), "{text}");
+    assert!(
+        text.contains("laplus guide") && text.contains("https://github.com/hongqn/laplus"),
+        "{text}"
+    );
+    assert!(
+        !note(&op(&g, S1, &["read", "op://V/I/a"])),
+        "a granted item asks nobody"
+    );
+    assert!(!note(&op(&g, S1, &["vault", "list"])), "no item, no prompt");
+
+    let mut r = req(Call::Op {
+        argv: vec!["read".into(), "op://V/J/a".into()],
+        stdin: None,
+    });
+    r.reason = "deploy".into();
+    assert_eq!(g.handle(S1, &r).stderr_text(), "", "a reason was given");
+
+    deny_all(&g);
+    let denied = op(&g, S2, &["read", "op://V/K/a"]);
+    assert!(denied.rc != 0 && note(&denied), "{}", denied.stderr_text());
+    let s3 = Session { pid: 300, ..S1 };
+    assert!(note(&resolve(&g, s3, &["op://V/L/a"])), "resolve asks too");
+}
+
+/// The full note once per session; after that, one short line, so an agent
+/// that keeps forgetting is reminded without filling its context.
+#[test]
+fn the_note_is_told_once_per_session_then_one_line() {
+    let g = gate();
+    let first = op(&g, S1, &["read", "op://V/I/a"]).stderr_text();
+    assert_eq!(first, NO_REASON_NOTE);
+    let again = op(&g, S1, &["read", "op://V/J/a"]).stderr_text();
+    assert_eq!(again, NO_REASON_REMINDER);
+    assert!(again.len() * 3 < first.len(), "the reminder is short");
+    let other = op(&g, S2, &["read", "op://V/I/a"]).stderr_text();
+    assert_eq!(other, first, "another session gets the full note");
+    g.prune(|s| *s != S1);
+    let after = op(&g, S1, &["read", "op://V/K/a"]).stderr_text();
+    assert_eq!(after, first, "a pruned session is forgotten");
 }

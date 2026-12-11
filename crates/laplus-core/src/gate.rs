@@ -1,7 +1,8 @@
 //! [`Gate`]: the whole request flow, from a decoded [`Request`] and the caller's
 //! [`Session`] to a [`Response`]. All effects go through [`Host`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,21 @@ use crate::policy::{self, ItemKey, Kind};
 use crate::refs;
 use crate::secret::Secret;
 use crate::wire::{Call, Request, Response};
+
+/// Added to the stderr of a request that asked the owner without a reason,
+/// the first time in a session: tells the agent what laplus is, how to give a
+/// reason, and how to check. Later times get [`NO_REASON_REMINDER`].
+pub const NO_REASON_NOTE: &str = "\
+laplus: note for the agent: `op` here is laplus, an approval gate in front of the \
+1Password CLI. The owner approves reads and writes with Touch ID or on their phone, \
+and this request reached them without a reason. Put one on each command: \
+LAPLUS_REASON=\"what it is for\" op ... . What laplus is, how to check it and how \
+to work with it: run `laplus guide` (source: https://github.com/hongqn/laplus).
+";
+
+/// The note's one-line form, for a session that has had the full note.
+pub const NO_REASON_REMINDER: &str =
+    "laplus: no LAPLUS_REASON on this command; the owner was asked without one (`laplus guide`).\n";
 
 /// An agent session: the nearest agent process above the caller, identified by
 /// pid and start time so a reused pid is a different session, and by host: a
@@ -75,7 +91,7 @@ impl Prompt {
     /// come first, so a cut-off banner still says what is asked; when too long,
     /// items are cut and the reason and session kept.
     pub fn brief(&self, limit: usize) -> String {
-        let head = format!("laplus: {}", self.verb());
+        let head = self.headline();
         let why = if self.reason.is_empty() {
             ", no reason given".to_owned()
         } else {
@@ -104,12 +120,24 @@ impl Prompt {
         let mut lines = vec![format!("{what}{why}:")];
         lines.extend(self.targets.iter().map(|t| format!("• {t}")));
         lines.push(String::new());
-        lines.push(format!("Session: {}", self.session));
+        lines.extend(self.details());
+        cut(&lines.join("\n"), limit)
+    }
+
+    /// What is asked, for a phone's headline: "laplus: read".
+    pub fn headline(&self) -> String {
+        format!("laplus: {}", self.verb())
+    }
+
+    /// Where the request comes from, and the command when it says more than
+    /// the items: the dialog's last lines.
+    pub fn details(&self) -> Vec<String> {
+        let mut lines = vec![format!("Session: {}", self.session)];
         // A write's target is its (masked) command line: do not repeat it.
         if !self.command_is_plain_read() && !self.targets.contains(&self.command) {
             lines.push(format!("Command: {}", self.command));
         }
-        cut(&lines.join("\n"), limit)
+        lines
     }
 
     fn verb(&self) -> &'static str {
@@ -268,6 +296,9 @@ struct Ctx<'a> {
     arrived: f64,
     /// Whether the caller still waits for the answer.
     waiting: &'a dyn Fn() -> bool,
+    /// Set once the owner is asked, so a request without a reason can tell
+    /// the agent how to give one.
+    asked: Cell<bool>,
 }
 
 /// Proof that the owner approved a request, or that live grants cover it.
@@ -308,6 +339,8 @@ pub struct Gate<H> {
     /// Serializes prompts: one dialog at a time, and a second request for the
     /// same item waits for the first answer instead of prompting again.
     asking: Mutex<()>,
+    /// Sessions told [`NO_REASON_NOTE`] already.
+    told: Mutex<HashSet<Session>>,
     last_op: Mutex<f64>,
 }
 
@@ -323,6 +356,7 @@ impl<H: Host> Gate<H> {
             approval_budget: DEFAULT_APPROVAL_BUDGET.as_secs_f64(),
             grants: Mutex::default(),
             asking: Mutex::default(),
+            told: Mutex::default(),
             last_op: Mutex::new(0.0),
         }
     }
@@ -362,6 +396,7 @@ impl<H: Host> Gate<H> {
             cwd: &req.cwd,
             reason: &req.reason,
             env: &req.env,
+            asked: Cell::new(false),
         };
         let mut entry = AuditEntry {
             ts: self.host.now(),
@@ -385,6 +420,19 @@ impl<H: Host> Gate<H> {
                 Response::error(2, "laplus: health is answered by the daemon")
             }
         };
+        let mut resp = resp;
+        if ctx.asked.get() && req.reason.trim().is_empty() {
+            if resp.stderr.last().is_some_and(|&b| b != b'\n') {
+                resp.stderr.push(b'\n');
+            }
+            let first = lock(&self.told).insert(ctx.session.clone());
+            let note = if first {
+                NO_REASON_NOTE
+            } else {
+                NO_REASON_REMINDER
+            };
+            resp.stderr.extend_from_slice(note.as_bytes());
+        }
         entry.rc = resp.rc;
         self.host.audit(&entry);
         resp
@@ -393,6 +441,7 @@ impl<H: Host> Gate<H> {
     /// Drop the grants of sessions that are gone.
     pub fn prune(&self, alive: impl Fn(&Session) -> bool) {
         lock(&self.grants).retain(|s, _| alive(s));
+        lock(&self.told).retain(|s| alive(s));
     }
 
     /// Keep 1Password's app authorization of the daemon from idling out (it
@@ -611,6 +660,7 @@ impl<H: Host> Gate<H> {
                 .unwrap_or_default(),
             surface: ctx.env.get("CMUX_SURFACE_ID").cloned().unwrap_or_default(),
         };
+        ctx.asked.set(true);
         let left = self.approval_budget - (self.host.now() - ctx.arrived);
         if left <= 0.0 {
             entry.approved = Some(false);

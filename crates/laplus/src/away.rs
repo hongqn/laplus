@@ -3,8 +3,10 @@
 //!
 //! laplus knows nothing about the channel. The contract:
 //! - stdin: one JSON object, [`request`]: `brief` (one line, at most 200
-//!   characters), `text` (the full dialog text), `action` (`read`/`write`),
-//!   `targets`, `session`, `reason`, `command`, `workspace`, `surface` (cmux
+//!   characters), `text` (the full dialog text), the same in layers for a
+//!   sheet: `headline` ("laplus: read"), `targets`, `reason` (empty when the
+//!   agent gave none) and `details` (lines: session, command), and `action`
+//!   (`read`/`write`), `session`, `command`, `workspace`, `surface` (cmux
 //!   ids, may be empty) and `timeout` (seconds). No secret values.
 //! - exit 0: approved; exit 1: declined (the first stderr line may say why);
 //!   anything else: the channel failed.
@@ -28,6 +30,8 @@ pub fn request(prompt: &Prompt, timeout: Duration) -> serde_json::Value {
     serde_json::json!({
         "brief": prompt.brief(BRIEF_LIMIT),
         "text": prompt.text(600),
+        "headline": prompt.headline(),
+        "details": prompt.details(),
         "action": match prompt.action {
             Action::Read => "read",
             Action::Write => "write",

@@ -443,10 +443,81 @@ fn psycommux_adapter_passes_brief_timeout_and_location() {
     );
     assert!(!a.ok, "exit 1 declines");
     let seen = fs::read_to_string(seen).unwrap();
+    assert_eq!(
+        seen,
+        "ws1|confirm|--timeout|7|--headline|laplus: read|--item|op://V/I|--reason|\
+         |--detail|Session: proj · 1|--|laplus: read op://V/I, no reason given (session proj · 1)|"
+    );
+
+    // Items and reasons are the agent's text: quotes and $(...) arrive as text.
+    let pwned = e.dir.join("pwned");
+    let evil = format!(
+        "x'; touch {}; '$(touch {})`touch {}`",
+        pwned.display(),
+        pwned.display(),
+        pwned.display()
+    );
+    let prompt = Prompt {
+        targets: vec![evil.clone()],
+        reason: evil.clone(),
+        ..prompt
+    };
+    laplus::away::ask(
+        &prompt,
+        &e.dir.join("away-approver"),
+        Duration::from_secs(7),
+    );
+    assert!(!pwned.exists(), "the adapter ran the agent's text");
+    let seen = fs::read_to_string(e.dir.join("seen")).unwrap();
     assert!(
-        seen.starts_with(
-            "ws1|confirm|--timeout|7|--|laplus: read op://V/I, no reason given (session proj · 1)"
-        ),
+        seen.contains(&format!("|--item|{evil}|--reason|{evil}|")),
         "{seen}"
+    );
+}
+
+/// The note an agent gets without a reason points at `laplus guide`: it must
+/// run and say how to give a reason and where laplus comes from.
+#[test]
+fn guide_explains_laplus_to_an_agent() {
+    assert!(laplus_core::NO_REASON_NOTE.contains("`laplus guide`"));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_laplus"))
+        .arg("guide")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    for needed in [
+        "LAPLUS_REASON=",
+        "https://github.com/hongqn/laplus",
+        "laplus status",
+        "audit.jsonl",
+    ] {
+        assert!(text.contains(needed), "guide lacks {needed:?}");
+    }
+}
+
+/// Without a reason, the agent sees the note on stderr, whether `op` reads
+/// or `op run` starts a program; with one, it does not.
+#[test]
+fn agent_without_a_reason_sees_the_note() {
+    let e = setup(true);
+    let note = "LAPLUS_REASON=\"what it is for\"";
+    let r = e.session("op read op://V/I/a");
+    assert!(
+        r.status.success() && stderr(&r).contains(note),
+        "{}",
+        stderr(&r)
+    );
+    let r = e.session_with(
+        r#"op run -- sh -c 'printf "%s" "$T"'"#,
+        &[("T", "op://V/I/t")],
+    );
+    assert_eq!(stdout(&r), "VALUE[op://V/I/t]");
+    assert!(stderr(&r).contains(note), "op run: {}", stderr(&r));
+    let r = e.session_with("op read op://V/J/a", &[("LAPLUS_REASON", "deploy")]);
+    assert!(
+        r.status.success() && !stderr(&r).contains(note),
+        "{}",
+        stderr(&r)
     );
 }
