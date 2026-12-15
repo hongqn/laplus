@@ -376,6 +376,7 @@ fn install_remote(host: &str) -> Result {
         return Err("no ~/.laplus/remote.sock here: run `cargo xtask install` first".into());
     }
     let rex = which("rex")?;
+    let session = rex_session(&rex, host)?;
     verify()?;
     run(
         &cargo(),
@@ -386,6 +387,7 @@ fn install_remote(host: &str) -> Result {
     on_host(
         &rex,
         host,
+        &session,
         "mkdir -p ~/.local/laplus/bin ~/.local/bin ~/.laplus && chmod 700 ~/.laplus",
     )?;
     let binary = root().join("target/release/laplus");
@@ -393,6 +395,8 @@ fn install_remote(host: &str) -> Result {
         &rex,
         &[
             "cp",
+            "-s",
+            &session,
             &binary.to_string_lossy(),
             &format!("{host}:.local/laplus/bin/laplus"),
         ],
@@ -400,6 +404,7 @@ fn install_remote(host: &str) -> Result {
     on_host(
         &rex,
         host,
+        &session,
         "cd ~/.local/laplus/bin && ln -sfn laplus op && \
          { [ ! -e ~/.local/bin/op ] || [ -L ~/.local/bin/op ]; } && \
          ln -sfn ~/.local/laplus/bin/laplus ~/.local/bin/op && \
@@ -412,6 +417,10 @@ fn install_remote(host: &str) -> Result {
     let template = fs::read_to_string(root().join("launchd/local.laplus.forward.plist.in"))
         .map_err(|e| e.to_string())?;
     let rendered = template
+        .replace(
+            "@LAPLUS_BIN@",
+            &home.join(".local/laplus/bin/laplus").to_string_lossy(),
+        )
         .replace("@REX@", &rex)
         .replace("@HOST@", host)
         .replace("@HOME@", &home.to_string_lossy());
@@ -429,16 +438,46 @@ fn install_remote(host: &str) -> Result {
         &["bootstrap", &domain, &plist.to_string_lossy()],
     )?;
     wait_until(&format!("the socket on {host}"), || {
-        on_host(&rex, host, "test -S ~/.laplus/upstream.sock").is_ok()
+        on_host(&rex, host, &session, "test -S ~/.laplus/upstream.sock").is_ok()
     })?;
     eprintln!("== done: agents on {host} now reach this Mac's laplus");
     Ok(())
 }
 
+/// First available Rex session ID on `host`. Passing `-s` explicitly avoids
+/// Rex's "session target default is ambiguous" error when multiple sessions exist.
+fn rex_session(rex: &str, host: &str) -> Result<String> {
+    let out = Command::new(rex)
+        .args(["-S", host, "ls", "-q", "--short=false"])
+        .output()
+        .map_err(|e| format!("{rex}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{rex} -S {host} ls failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("no Rex session on {host}; start one with `rex -S {host} new`"))
+}
+
 /// Run a shell command on a Rex host and wait for it; its output stays there.
-fn on_host(rex: &str, host: &str, script: &str) -> Result {
+fn on_host(rex: &str, host: &str, session: &str, script: &str) -> Result {
     let status = Command::new(rex)
-        .args(["-S", host, "run", "--wait", "--focus=false", "--"])
+        .args([
+            "-S",
+            host,
+            "run",
+            "-s",
+            session,
+            "--wait",
+            "--focus=false",
+            "--",
+        ])
         .args(["sh", "-c", script])
         .stdout(std::process::Stdio::null())
         .status()

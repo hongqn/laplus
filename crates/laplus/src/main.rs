@@ -79,6 +79,9 @@ fn main() -> ExitCode {
             eprintln!("laplus: cannot run {}: {err}", args[1]);
             ExitCode::from(127)
         }
+        // Internal: the forward launch agent runs this so macOS attributes the
+        // background item to `laplus` (not `sh`) while picking an active Rex session.
+        Some("forward") if args.len() == 3 => forward(&cfg, &args[1], &args[2]),
         // Internal: the daemon runs this as a child to show one dialog.
         Some("touchid") => match touchid::authenticate(&args[1..].join(" ")) {
             Ok(()) => {
@@ -108,4 +111,42 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn forward(cfg: &Config, rex: &str, host: &str) -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let out = match Command::new(rex)
+        .args(["-S", host, "ls", "-q", "--short=false"])
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("laplus forward: {rex}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if !out.status.success() {
+        eprintln!(
+            "laplus forward: {rex} -S {host} ls failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+        return ExitCode::FAILURE;
+    }
+    let Some(session) = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+    else {
+        eprintln!("laplus forward: no Rex session on {host}");
+        return ExitCode::FAILURE;
+    };
+    let spec = format!("~/.laplus/upstream.sock:{}", cfg.remote_socket().display());
+    let err = Command::new(rex)
+        .args(["-S", host, "forward", "new", "-s", &session, "-R", &spec])
+        .exec();
+    eprintln!("laplus forward: cannot exec {rex}: {err}");
+    ExitCode::from(127)
 }

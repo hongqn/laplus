@@ -5,13 +5,10 @@
   <key>Label</key><string>local.laplus.forward.@HOST@</string>
   <key>ProgramArguments</key>
   <array>
-    <string>@REX@</string>
-    <string>-S</string>
-    <string>@HOST@</string>
+    <string>@LAPLUS_BIN@</string>
     <string>forward</string>
-    <string>new</string>
-    <string>-R</string>
-    <string>~/.laplus/upstream.sock:@HOME@/.laplus/remote.sock</string>
+    <string>@REX@</string>
+    <string>@HOST@</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
