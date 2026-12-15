@@ -50,6 +50,23 @@ pub struct Config {
 /// The HTTPS port `tailscale serve` puts in front of the phone service.
 pub const PHONE_PUBLIC_PORT: u16 = 8789;
 
+/// Default executable basenames that start an agent session when
+/// `LAPLUS_AGENT_NAMES` is unset.
+pub const DEFAULT_AGENT_NAMES: &[&str] = &["claude", "agy"];
+
+/// Parse `LAPLUS_AGENT_NAMES`, falling back to [`DEFAULT_AGENT_NAMES`].
+fn parse_agent_names(raw: Option<String>) -> Vec<String> {
+    raw.map_or_else(
+        || {
+            DEFAULT_AGENT_NAMES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        },
+        |v| v.split(',').map(str::to_owned).collect(),
+    )
+}
+
 impl Config {
     pub fn from_env() -> Self {
         let home = env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
@@ -57,10 +74,7 @@ impl Config {
             real_op: var("LAPLUS_REAL_OP").map_or_else(find_real_op, PathBuf::from),
             launcher: env::current_exe().unwrap_or_else(|_| PathBuf::from("laplus")),
             state_dir: var("LAPLUS_STATE_DIR").map_or_else(|| home.join(".laplus"), PathBuf::from),
-            agent_names: var("LAPLUS_AGENT_NAMES").map_or_else(
-                || vec!["claude".into()],
-                |v| v.split(',').map(str::to_owned).collect(),
-            ),
+            agent_names: parse_agent_names(var("LAPLUS_AGENT_NAMES")),
             grant_ttl: secs("LAPLUS_GRANT_TTL", 12 * 3600),
             keepalive: secs("LAPLUS_KEEPALIVE", 300),
             op_timeout: secs("LAPLUS_OP_TIMEOUT", 20),
@@ -173,5 +187,14 @@ mod tests {
     fn real_op_is_never_this_binary() {
         let me = std::fs::canonicalize(env::current_exe().unwrap()).unwrap();
         assert_ne!(std::fs::canonicalize(find_real_op()).ok(), Some(me));
+    }
+
+    #[test]
+    fn default_agent_names_cover_claude_and_agy() {
+        assert_eq!(parse_agent_names(None), vec!["claude", "agy"]);
+        assert_eq!(
+            parse_agent_names(Some("foo,bar".into())),
+            vec!["foo", "bar"]
+        );
     }
 }

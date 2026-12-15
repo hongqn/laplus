@@ -1,6 +1,6 @@
 # laplus
 
-An approval gate between coding agents (Claude Code) and the 1Password CLI on
+An approval gate between coding agents (Claude Code, Antigravity) and the 1Password CLI on
 macOS. Each agent session must be approved **once per 1Password item** it
 reads, and **every time** it writes. At the Mac, approval is a Touch ID prompt
 that names the session, the item, the reason and the command. Away from the
@@ -51,10 +51,10 @@ agent Bash call ── op (laplus via symlink) ──unix socket──> laplus s
 | `op vault list`, `op item list`, `op whoami`, `--help` | none (names only), logged |
 | anything else (`signin`, `account add`, `user`, `service-account`, references with `$VAR`, `op item get -`) | refused |
 
-- A session is the nearest `claude` process above the caller, by pid and start
-  time. Subagents and background tasks of one session share it; another
+- A session is the nearest `claude` or `agy` process above the caller, by pid and start
+  time (override with `LAPLUS_AGENT_NAMES`). Subagents and background tasks of one session share it; another
   session, a cron job or your own terminal never does. Grants end when that
-  `claude` exits or after 12 h.
+  agent exits or after 12 h.
 - An item is `(vault, item)` as written, lower-cased. `op item get X` (no
   vault) and `op://V/X/...` are different keys: an extra prompt, never a bypass.
 - Set `LAPLUS_REASON="..."` on the command to show a reason in the prompt:
