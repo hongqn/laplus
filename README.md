@@ -57,9 +57,9 @@ agent Bash call ── op (laplus via symlink) ──unix socket──> laplus s
   agent exits or after 12 h.
 - An item is `(vault, item)` as written, lower-cased. `op item get X` (no
   vault) and `op://V/X/...` are different keys: an extra prompt, never a bypass.
-- Set `LAPLUS_REASON="..."` on the command to show a reason in the prompt:
-  "read from 1Password for “deploy”". Without one, the prompt says the agent
-  gave no reason. It is shown on one line, at most 80 characters.
+- Set `LAPLUS_REASON="..."` on the command to show a reason in the prompt, on
+  its own "Why: deploy" line under the items. Without one, it says "Why: no
+  reason given". It is shown on one line, at most 80 characters.
 - An agent that asks without a reason is told so on that call's stderr (in full once per
   session, then in one line): that `op` is laplus, how to set `LAPLUS_REASON`, and to run
   `laplus guide`, which says what laplus is, how to check it (the `op` symlink, `laplus status`,

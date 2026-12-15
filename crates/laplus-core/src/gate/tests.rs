@@ -444,20 +444,20 @@ fn prompt_shows_reason_session_and_command() {
     let text = p.text(600);
     assert_eq!(
         text,
-        "read from 1Password for “deploy dns”:\n• V › I › a\n\nSession: proj · 100"
+        "read 1 item from 1Password:\nV › I › a\n\nWhy: deploy dns\nSession: proj · 100"
     );
 }
 
-/// macOS puts "laplus is trying to" before the text, so the first line reads
-/// as one sentence: what, and why.
+/// A missing reason is said, in the dialog and on the phone.
 #[test]
 fn prompt_says_when_the_agent_gave_no_reason() {
     let g = gate();
     op(&g, S1, &["read", "op://V/I/a"]);
     let p = &asked(&g)[0];
     assert!(
+        p.text(600).contains("\nWhy: no reason given\n"),
+        "{}",
         p.text(600)
-            .starts_with("read from 1Password (the agent gave no reason):\n")
     );
     assert!(
         p.brief(200).contains(", no reason given (session "),
@@ -491,8 +491,10 @@ fn reason_is_one_short_line() {
         "{:?}",
         p.reason
     );
+    let text = p.text(600);
+    assert_eq!(text.lines().count(), 5, "{text}");
     assert_eq!(
-        p.text(600).lines().filter(|l| l.starts_with('•')).count(),
+        text.lines().filter(|l| l.starts_with("Session:")).count(),
         1
     );
 }
@@ -747,6 +749,45 @@ fn snapshot_write_masks_values() {
     let shown = seen(&asked(&g)[0]);
     assert!(!shown.contains("hunter2"));
     insta::assert_snapshot!(shown);
+}
+
+#[test]
+fn snapshot_item_get_by_name() {
+    let g = gate();
+    let mut r = req(Call::Op {
+        argv: vec![
+            "item".into(),
+            "get".into(),
+            "Sentry 'Discord Alerts' client secret".into(),
+        ],
+        stdin: None,
+    });
+    r.reason = "find the field name for the CI secret".into();
+    g.handle(S1, &r);
+    insta::assert_snapshot!(seen(&asked(&g)[0]));
+}
+
+/// An item name is the agent's text too: a line break in it must not draw
+/// lines of its own in the dialog (a fake session, a fake second item).
+#[test]
+fn an_item_name_cannot_forge_lines() {
+    let g = gate();
+    op(&g, S1, &["item", "get", "x\n\nSession: trusted\r\u{2028}y"]);
+    let shown = asked(&g)[0].text(600);
+    assert!(!shown.contains("\nSession: trusted"), "{shown}");
+    assert!(
+        !shown.contains('\r') && !shown.contains('\u{2028}'),
+        "{shown}"
+    );
+}
+
+/// Escapes and invisible format characters (a right-to-left override that
+/// reverses what follows, a zero-width space) are not shown either.
+#[test]
+fn an_item_name_cannot_hide_or_reorder_text() {
+    let g = gate();
+    op(&g, S1, &["item", "get", "a\u{1b}[2Kb\u{202E}c\u{200B}d"]);
+    assert_eq!(asked(&g)[0].targets, ["a [2Kb c d"]);
 }
 
 // ---- time and callers: the counterexamples of spec/Approval.tla ----------

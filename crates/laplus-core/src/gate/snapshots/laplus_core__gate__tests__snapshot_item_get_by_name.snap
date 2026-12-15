@@ -1,0 +1,12 @@
+---
+source: crates/laplus-core/src/gate/tests.rs
+expression: "seen(&asked(&g)[0])"
+---
+--- Touch ID (macOS shows "laplus is trying to" before it) ---
+read 1 item from 1Password:
+Sentry 'Discord Alerts' client secret
+
+Why: find the field name for the CI secret
+Session: proj · 100
+--- phone ---
+laplus: read Sentry 'Discord Alerts' client secret for “find the field name for the CI secret” (session proj · 100)

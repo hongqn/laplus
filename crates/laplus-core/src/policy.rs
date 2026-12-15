@@ -312,11 +312,17 @@ fn classify_object(cmd: &str, sub: &str, rest: &[String]) -> Decision {
                 "name exactly one {cmd} on the command line (no '-' / stdin)"
             ));
         }
-        let shown = if vault.is_empty() { "*" } else { vault };
-        return Decision::read(
-            ItemKey::new(vault, name),
-            format!("{cmd} '{name}' (vault: {shown})"),
-        );
+        // As an op:// reference is shown: "Vault › name", or the name alone
+        // when no vault is named; a document says so.
+        let mut shown = if vault.is_empty() {
+            name.clone()
+        } else {
+            format!("{vault} › {name}")
+        };
+        if cmd == "document" {
+            shown.push_str(" (document)");
+        }
+        return Decision::read(ItemKey::new(vault, name), shown);
     }
     if ["create", "edit", "delete", "rm", "move", "share"].contains(&sub) {
         let items = match a.pos.first() {

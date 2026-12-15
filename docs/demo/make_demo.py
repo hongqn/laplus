@@ -202,10 +202,10 @@ def wallpaper(start, end, away=False):
 
 
 def touch_id(what, why, items, session, start, ok_at, end):
-    """macOS's Touch ID dialog: "laplus is trying to" + laplus's text, which
-    reads as one sentence (what, and why), then the items, then the session."""
+    """macOS's Touch ID dialog: "laplus is trying to" + laplus's text, in
+    blocks: what, the items, then why and the session."""
     x, w = PX + 26, PW - 52
-    h = 112 + len(items) * 21 + 74
+    h = 88 + len(items) * 21 + 96
     y = PY + (PH - h) / 2
     body = [
         f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="#f2f2f4" filter="url(#shadow)"/>',
@@ -213,14 +213,14 @@ def touch_id(what, why, items, session, start, ok_at, end):
         text(x + 35, y + 38, "La+", size=12.5, fill="#fff", weight=800, anchor="middle"),
         text(x + 64, y + 29, "laplus is trying to", size=12, fill="#6e6e73"),
         text(x + 64, y + 47, what, size=15, fill="#111", weight=800),
-        text(x + 18, y + 74, why, size=14, fill="#a05a00", weight=700),
-        f'<rect x="{x + 14}" y="{y + 84}" width="{w - 28}" height="{len(items) * 21 + 10}" rx="8" '
+        f'<rect x="{x + 14}" y="{y + 60}" width="{w - 28}" height="{len(items) * 21 + 10}" rx="8" '
         f'fill="#e3e8f0"/>',
     ]
     for i, s in enumerate(items):
-        body.append(text(x + 24, y + 104 + i * 21, s, size=13, fill="#111", weight=600, font=MONO))
-    my = y + 104 + len(items) * 21 + 12
-    body.append(text(x + 18, my, f"Session: {session}", size=12, fill="#6e6e73"))
+        body.append(text(x + 24, y + 80 + i * 21, s, size=13, fill="#111", weight=600, font=MONO))
+    my = y + 80 + len(items) * 21 + 18
+    body.append(text(x + 18, my, f"Why: {why}", size=14, fill="#a05a00", weight=700))
+    body.append(text(x + 18, my + 20, f"Session: {session}", size=12, fill="#6e6e73"))
     fy = y + h - 26
     rings = "".join(f'<circle cx="{x + 34}" cy="{fy}" r="{r}" fill="none" stroke="#ff375f" stroke-width="1.6" '
                     f'stroke-dasharray="{r * 2.4} 3.2"/>' for r in (4, 8, 12, 16))
@@ -384,7 +384,7 @@ out.append(typed(0, 'LAPLUS_REASON="tag the release" \\', c, 0.9, S3))
 out.append(typed(1, "  op read op://Dev/GitHub/token", c + 0.9, 0.8, S3, prompt=False))
 ask = c + 1.75
 out.append(cursor(2, ask, ask + 4.0))
-out.append(touch_id("read from 1Password", "for “tag the release”:", ["• Dev › GitHub › token"], SESSION,
+out.append(touch_id("read 1 item from 1Password:", "tag the release", ["Dev › GitHub › token"], SESSION,
                    ask + 0.5, ask + 2.6, ask + 3.2))
 out.append(status("ASKING YOU", AMBER, ask + 0.5, ask + 3.0))
 out.append(halo(AMBER, ask + 0.5, ask + 3.0))
@@ -411,8 +411,8 @@ out.append(typed(1, "  op item edit GitHub --vault Dev \\", c + 0.8, 0.8, END, p
 out.append(typed(2, "  password=hunter2", c + 1.6, 0.4, END, prompt=False))
 ask = c + 2.1
 out.append(cursor(3, ask, ask + 4.0))
-out.append(touch_id("change 1Password", "for “rotate the token”:",
-                   ["• op item edit GitHub --vault Dev", "  password=***"], SESSION,
+out.append(touch_id("change 1Password:", "rotate the token",
+                   ["op item edit GitHub --vault Dev", "  password=***"], SESSION,
                    ask + 0.5, ask + 2.6, ask + 3.2))
 out.append(status("ASKING YOU", AMBER, ask + 0.5, ask + 3.0))
 out.append(halo(AMBER, ask + 0.5, ask + 3.0))

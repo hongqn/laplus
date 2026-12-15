@@ -3,10 +3,11 @@ source: crates/laplus-core/src/gate/tests.rs
 expression: "seen(&asked(&g)[0])"
 ---
 --- Touch ID (macOS shows "laplus is trying to" before it) ---
-read from 1Password for “start the dev server”:
+read 2 items from 1Password:
 • Dev › DB › password
 • Dev › API › token
 
+Why: start the dev server
 Session: proj · 100
 Command: op run --env-file .env -- npm start
 --- phone ---

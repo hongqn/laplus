@@ -105,23 +105,35 @@ impl Prompt {
     }
 
     /// The text of the approval dialog, cut to `limit` characters. macOS shows
-    /// it after "laplus is trying to", so the first line reads as one sentence
-    /// saying what and why; the items follow, then where the request comes from.
+    /// it in bold after "laplus is trying to", wrapped at about 35 characters,
+    /// so it is laid out in blocks a glance can take apart: what (one short
+    /// line, then the items), why, and where the request comes from.
     pub fn text(&self, limit: usize) -> String {
-        let what = match self.action {
-            Action::Read => "read from 1Password",
-            Action::Write => "change 1Password",
+        let n = self.targets.len();
+        let what = match (self.action, n) {
+            (Action::Write, _) => "change 1Password:".to_owned(),
+            (Action::Read, 1) => "read 1 item from 1Password:".to_owned(),
+            (Action::Read, n) => format!("read {n} items from 1Password:"),
         };
-        let why = if self.reason.is_empty() {
-            " (the agent gave no reason)".to_owned()
+        let mut lines = vec![what];
+        if n == 1 {
+            lines.extend(self.targets.iter().cloned());
         } else {
-            format!(" for “{}”", self.reason)
-        };
-        let mut lines = vec![format!("{what}{why}:")];
-        lines.extend(self.targets.iter().map(|t| format!("• {t}")));
+            lines.extend(self.targets.iter().map(|t| format!("• {t}")));
+        }
         lines.push(String::new());
+        lines.push(self.why());
         lines.extend(self.details());
         cut(&lines.join("\n"), limit)
+    }
+
+    /// "Why: …", or a line saying the agent gave no reason.
+    fn why(&self) -> String {
+        if self.reason.is_empty() {
+            "Why: no reason given".to_owned()
+        } else {
+            format!("Why: {}", self.reason)
+        }
     }
 
     /// What is asked, for a phone's headline: "laplus: read".
@@ -170,18 +182,34 @@ fn cut(s: &str, limit: usize) -> String {
 /// Longest reason shown, in characters.
 const REASON_LIMIT: usize = 80;
 
-/// The agent's reason as the owner sees it: one line (line breaks, tabs and
-/// other control characters become single spaces, so it cannot pose as more
-/// items or another session), at most [`REASON_LIMIT`] characters.
+/// The agent's reason as the owner sees it: [`flat`], at most
+/// [`REASON_LIMIT`] characters.
 fn one_line(reason: &str) -> String {
-    let spaced: String = reason
+    cut(&flat(reason), REASON_LIMIT)
+}
+
+/// Agent text (a reason, an item name) as one line: line and paragraph
+/// breaks, tabs, other control characters and invisible format characters
+/// (bidi overrides, zero-width spaces) become single spaces, so it cannot
+/// draw lines of its own, pose as more items or another session, or reorder
+/// what is shown.
+fn flat(s: &str) -> String {
+    let spaced: String = s
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_whitespace() || c.is_control() || invisible(c) {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
-    cut(
-        &spaced.split_whitespace().collect::<Vec<_>>().join(" "),
-        REASON_LIMIT,
-    )
+    spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Format characters that change how text around them is shown.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// A target as shown to the owner: `op://V/I/f` becomes `V › I › f`.
@@ -641,7 +669,10 @@ impl<H: Host> Gate<H> {
                 (targets, missing)
             }
         };
-        let targets = targets.iter().map(|t| self.shown(t, items)).collect();
+        let targets = targets
+            .iter()
+            .map(|t| flat(&self.shown(t, items)))
+            .collect();
         let prompt = Prompt {
             action,
             targets,

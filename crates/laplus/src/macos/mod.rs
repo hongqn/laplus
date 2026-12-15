@@ -188,21 +188,32 @@ mod tests {
 
     use super::*;
 
+    /// macOS sets close-on-exec on a new socket only after creating it, so a
+    /// child another test spawns in that moment keeps a copy of `b`, and
+    /// dropping `b` would not close the connection. The peer closes it with
+    /// `shutdown`, which ends it for every copy, as a caller's exit does; the
+    /// child below holds a copy on purpose, as such a child would.
     #[test]
     fn sees_when_the_peer_closes() {
         let (a, b) = UnixStream::pair().unwrap();
+        let mut holder = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::os::fd::OwnedFd::from(b.try_clone().unwrap()))
+            .spawn()
+            .unwrap();
         assert!(!peer_closed(&a), "open, nothing sent");
         (&b).write_all(b"x").unwrap();
         assert!(!peer_closed(&a), "open, data waiting");
-        drop(b);
-        assert!(
-            peer_closed(&a) || {
-                // data still queued: read it, then the close shows
-                let mut buf = [0u8; 1];
-                (&a).read_exact(&mut buf).unwrap();
-                peer_closed(&a)
-            }
-        );
+        b.shutdown(std::net::Shutdown::Both).unwrap();
+        let closed = peer_closed(&a) || {
+            // data still queued: read it, then the close shows
+            let mut buf = [0u8; 1];
+            (&a).read_exact(&mut buf).unwrap();
+            peer_closed(&a)
+        };
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        assert!(closed);
     }
 
     #[test]
