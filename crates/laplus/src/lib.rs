@@ -13,4 +13,5 @@ pub mod doctor;
 pub mod host;
 #[allow(unsafe_code)]
 pub mod macos;
+pub mod phone;
 pub mod shim;

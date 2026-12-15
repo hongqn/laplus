@@ -52,7 +52,13 @@ it: the core cannot reach the OS.
   the owner is away (screen locked or idle 2 min), otherwise runs `laplus touchid <text>` as a child
   with a timeout and falls back to the away approver if nobody answers.
 - `away`: runs the owner's away approver (a program; JSON on stdin, exit 0 approves, killed at the
-  timeout). laplus knows no phone channel; `adapters/psycommux.sh` is one.
+  timeout). The daemon knows no phone channel; `adapters/laplus-phone.sh` (laplus's own) and
+  `adapters/psycommux.sh` are two.
+- `phone/`: `laplus phone`, a separate process and launch agent. `server` serves the Home Screen
+  app (`crates/laplus/web/`) on 127.0.0.1 behind `tailscale serve`, and `phone.sock` for `laplus
+  phone ask|pair|status|reset`; `push` encrypts Web Push (RFC 8291/8292) and posts it with curl;
+  `store` keeps `phone.json`. Whether a pairing code or a passkey approval is good is decided in
+  `laplus_core::phone`.
 - `macos/`: all `unsafe` code. `procs` reads the process tree with `proc_pidinfo` and `KERN_PROCARGS2`
   (matching the executable path as started, e.g. `~/.local/bin/claude`, not the resolved versioned
   file); `touchid` calls LocalAuthentication; `mod.rs` has the peer pid, `setsid`, the screen lock and idle
@@ -97,9 +103,15 @@ or check gets its row here.
 | A local caller cannot pose as another session | `origin` accepted only on the remote socket | `local_socket_refuses_a_claimed_origin`, `remote_file_flags_are_refused` (e2e) |
 | Answered before the agent times out; no write after the caller left | approval budget, `op` timeout, `peer_closed` before running | TLC on `spec/Approval.tla` (`Fixed` holds, `Current` fails); `approval_gets_what_is_left_of_the_budget`, `no_budget_left_denies_without_asking`, `approved_write_is_dropped_when_the_caller_left`; `sees_when_the_peer_closes` |
 | Never easier than op without laplus | shim falls back to the real op (local) or fails (remote) | `daemon_down_falls_back_to_real_op`, `remote_without_the_macs_daemon_fails_instead_of_running_op_here`, `real_op_is_never_this_binary` |
+| A phone approval is the owner's, for that request | passkey assertion with user verification over a per-request challenge, on the service's origin (`laplus_core::phone::verify`); one-time pairing code, 5 tries, 10 min; a passkey only right after pairing; POSTs only from the origin | `phone/tests.rs` (forged, wrong challenge, origin, rpId, flags, counter, code); mutants; `phone/server/tests.rs` (`an_approval_is_bound_to_its_own_request`, `strangers_see_and_do_nothing`, `pairing_takes_the_code_once_and_registering_once`); `phone_service_pairs_over_http_and_refuses_without_a_phone` (e2e) |
 | The core does no IO | `crates/laplus-core/clippy.toml` bans; `#![forbid(unsafe_code)]` | clippy `-D warnings` in `cargo xtask verify` |
 
 Assumed, not checked:
+
+- **The phone's platform authenticator is honest**: it signs only after Face ID (or the
+  passcode) and sets the UV flag truthfully. There is no attestation ("none"); the pairing code,
+  read at the Mac, is what vouches for the phone. Anyone on the tailnet can load the page, but
+  needs the code to pair and the passkey to approve.
 
 - **Same-user code is not hostile.** laplus runs as the owner; anything else running as the owner
   can read its files, talk to 1Password's app the same way, or call the real op by path.

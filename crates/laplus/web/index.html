@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="laplus">
+<meta name="theme-color" content="#0d1117">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<title>laplus</title>
+<style>
+  :root { --bg: #0d1117; --panel: #161b22; --line: #30363d; --fg: #f0f6fc; --mute: #8b949e;
+          --amber: #f5a524; --green: #238636; --red: #da3633; --chip: #21262d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+         padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px); }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
+  header .logo { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+                 background: linear-gradient(135deg, #58a6ff, #bc8cff); font-weight: 800; font-size: 13px; }
+  header h1 { font-size: 20px; margin: 0; flex: 1; }
+  header .dot { font-size: 13px; color: var(--mute); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px;
+          margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--amber); }
+  .headline { font-size: 21px; font-weight: 800; }
+  .items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .items li { font: 600 14.5px ui-monospace, Menlo, monospace; background: var(--chip); border-radius: 8px;
+              padding: .5em .7em; overflow-wrap: anywhere; }
+  .key { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--mute); }
+  .reason { font-size: 18px; font-weight: 700; color: var(--amber); overflow-wrap: anywhere; }
+  .reason.none { color: var(--mute); font-style: italic; font-weight: 500; font-size: 16px; }
+  .detail { color: var(--mute); font-size: 13px; overflow-wrap: anywhere; }
+  .actions { display: flex; gap: 10px; margin-top: 4px; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 12px; padding: 13px 14px; color: #fff;
+           background: var(--chip); flex: 1; }
+  button.approve { background: var(--green); }
+  button.decline { background: var(--red); }
+  button.primary { background: #1f6feb; }
+  button:disabled { opacity: .5; }
+  input { font: 600 22px ui-monospace, Menlo, monospace; letter-spacing: .12em; text-transform: uppercase;
+          text-align: center; width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line);
+          background: var(--bg); color: var(--fg); }
+  p { margin: 0; }
+  .mute { color: var(--mute); font-size: 14px; }
+  .error { color: #ff7b72; font-size: 14px; }
+  .error:empty { display: none; }
+  .empty { text-align: center; color: var(--mute); padding: 32px 8px; }
+  ol { margin: 0; padding-left: 1.2em; color: var(--mute); font-size: 15px; }
+</style>
+</head>
+<body>
+<header><div class="logo">La+</div><h1>laplus</h1><span class="dot" id="status"></span></header>
+<main id="main"></main>
+<script src="/app.js"></script>
+</body>
+</html>

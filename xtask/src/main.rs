@@ -265,7 +265,7 @@ fn install() -> Result {
     std::os::unix::fs::symlink("laplus", &op).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(bin.join("laplus-touchid")); // Swift helper of the Python version
     link_homebrew_op(&bin.join("laplus"))?;
-    install_away_approver(&bin.join("away-approver"))?;
+    install_away_approver(&bin.join("away-approver"), &bin.join("laplus"))?;
 
     eprintln!("== launch agent {}", plist.display());
     let template = fs::read_to_string(root().join("launchd/local.laplus.plist.in"))
@@ -288,6 +288,7 @@ fn install() -> Result {
         "launchctl",
         &["bootstrap", &domain, &plist.to_string_lossy()],
     )?;
+    install_phone_service(&bin.join("laplus"), &home, &domain)?;
     let laplus = bin.join("laplus");
     wait_until("the daemon to answer", || {
         quiet(Command::new(&laplus).arg("status"))
@@ -310,21 +311,20 @@ fn install() -> Result {
 }
 
 /// The approver used while the owner is away: kept if one is installed (it
-/// is the owner's choice of channel), else the psycommux adapter, with
-/// psycommux found from `$PSYCOMMUX` or PATH.
-fn install_away_approver(path: &Path) -> Result {
+/// is the owner's choice of channel), else the psycommux adapter when
+/// `$PSYCOMMUX` names psycommux, else laplus's own phone app.
+fn install_away_approver(path: &Path, laplus: &Path) -> Result {
     if path.exists() {
         eprintln!("== keeping {}", path.display());
         return Ok(());
     }
-    let psycommux = env::var("PSYCOMMUX").or_else(|_| which("psycommux"));
-    let Ok(psycommux) = psycommux else {
-        eprintln!(
-            "== no away approver: set PSYCOMMUX=/path/to/psycommux and re-run, or install your own \
-             as {} (see crates/laplus/src/away.rs)",
-            path.display()
-        );
-        return Ok(());
+    let Ok(psycommux) = env::var("PSYCOMMUX") else {
+        eprintln!("== away approver {} -> laplus phone", path.display());
+        let script = fs::read_to_string(root().join("adapters/laplus-phone.sh"))
+            .map_err(|e| e.to_string())?
+            .replace("@LAPLUS@", &laplus.to_string_lossy());
+        fs::write(path, script).map_err(|e| e.to_string())?;
+        return set_mode(path, 0o755);
     };
     eprintln!("== away approver {} -> {psycommux}", path.display());
     let script = fs::read_to_string(root().join("adapters/psycommux.sh"))
@@ -332,6 +332,36 @@ fn install_away_approver(path: &Path) -> Result {
         .replace("@PSYCOMMUX@", &psycommux);
     fs::write(path, script).map_err(|e| e.to_string())?;
     set_mode(path, 0o755)
+}
+
+/// The phone service's launch agent (`laplus phone serve`), restarted so it
+/// runs the new binary. It holds no 1Password authorization: restarting it
+/// costs nothing.
+fn install_phone_service(laplus: &Path, home: &Path, domain: &str) -> Result {
+    let plist = home.join("Library/LaunchAgents/local.laplus.phone.plist");
+    eprintln!("== launch agent {}", plist.display());
+    let template = fs::read_to_string(root().join("launchd/local.laplus.phone.plist.in"))
+        .map_err(|e| e.to_string())?;
+    let rendered = template
+        .replace("@LAPLUS_BIN@", &laplus.to_string_lossy())
+        .replace("@HOME@", &home.to_string_lossy());
+    fs::write(&plist, rendered).map_err(|e| e.to_string())?;
+    let service = format!("{domain}/local.laplus.phone");
+    let _ = Command::new("launchctl")
+        .args(["bootout", &service])
+        .status();
+    wait_until("the old phone service to unload", || {
+        !quiet(Command::new("launchctl").args(["print", &service]))
+    })?;
+    run(
+        "launchctl",
+        &["bootstrap", domain, &plist.to_string_lossy()],
+    )?;
+    eprintln!(
+        "== phone app: HTTPS in front of it, once: tailscale serve --bg --https=8789 \
+         http://127.0.0.1:8790 ; then pair a phone: laplus phone pair"
+    );
+    Ok(())
 }
 
 /// The shim on `host` (a Rex host label), and the forward to it from here.

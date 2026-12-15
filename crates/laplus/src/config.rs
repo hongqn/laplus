@@ -40,7 +40,15 @@ pub struct Config {
     /// This host's name in a remote caller's prompts. `LAPLUS_HOST`, default
     /// the short host name.
     pub host_name: String,
+    /// The phone service's local HTTP port (127.0.0.1). `LAPLUS_PHONE_PORT`.
+    pub phone_port: u16,
+    /// The phone app's address, `https://…`. `LAPLUS_PHONE_URL`, default this
+    /// Mac's Tailscale name on [`PHONE_PUBLIC_PORT`].
+    pub phone_url: Option<String>,
 }
+
+/// The HTTPS port `tailscale serve` puts in front of the phone service.
+pub const PHONE_PUBLIC_PORT: u16 = 8789;
 
 impl Config {
     pub fn from_env() -> Self {
@@ -64,6 +72,10 @@ impl Config {
             ),
             away_timeout: secs("LAPLUS_AWAY_TIMEOUT", 100),
             host_name: var("LAPLUS_HOST").unwrap_or_else(crate::macos::short_host_name),
+            phone_port: var("LAPLUS_PHONE_PORT")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(8790),
+            phone_url: var("LAPLUS_PHONE_URL"),
         }
     }
 
@@ -81,6 +93,16 @@ impl Config {
     /// On a host without a daemon: the forwarded end of the Mac's remote socket.
     pub fn upstream_socket(&self) -> PathBuf {
         self.state_dir.join("upstream.sock")
+    }
+
+    /// `laplus phone` commands reach the phone service here.
+    pub fn phone_socket(&self) -> PathBuf {
+        self.state_dir.join("phone.sock")
+    }
+
+    /// The phone service's keys, paired phones and push subscriptions.
+    pub fn phone_store(&self) -> PathBuf {
+        self.state_dir.join("phone.json")
     }
 
     pub fn audit_log(&self) -> PathBuf {

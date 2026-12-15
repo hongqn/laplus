@@ -4,9 +4,10 @@ An approval gate between coding agents (Claude Code) and the 1Password CLI on
 macOS. Each agent session must be approved **once per 1Password item** it
 reads, and **every time** it writes. At the Mac, approval is a Touch ID prompt
 that names the session, the item, the reason and the command. Away from the
-Mac (screen locked, or idle 2 minutes) it is a request on the phone, with
-Approve and Decline buttons, through an *away approver*: a program you choose
-(by default the adapter for [psycommux](https://github.com/hongqn/psycommux)).
+Mac (screen locked, or idle 2 minutes) it is a push notification on the phone,
+approved with Face ID in laplus's own Home Screen app (`laplus phone`), or
+through another *away approver* you choose (such as
+[psycommux](https://github.com/hongqn/psycommux)).
 
 ![laplus demo: without laplus, an agent that needs a secret while you are away waits on a 1Password prompt nobody sees; with laplus the request comes to your phone; at the Mac, Touch ID once per item and session; writes ask every time](docs/demo/demo.svg)
 
@@ -78,14 +79,15 @@ What has to hold for agents to use 1Password while you are out:
 - **laplus stays authorized.** It runs `op whoami` every 5 minutes so 1Password's CLI authorization
   (10 minutes idle) does not lapse. Its 12-hour cap still applies: authorize (one `op` call at the
   Mac) shortly before leaving.
+- **The phone is paired.** See [The phone app](#the-phone-app). Check with `laplus doctor` and
+  `laplus check-away`.
 - **The away approver works.** `~/.local/laplus/bin/away-approver` (or `LAPLUS_AWAY_APPROVER`)
   gets the request as JSON on stdin and exits 0 to approve, 1 to decline; it is killed after the
   timeout, which must withdraw the request. Contract: `crates/laplus/src/away.rs`. `cargo xtask
-  install` puts the psycommux adapter (`adapters/psycommux.sh`) there unless a file exists (delete
-  it to take a newer adapter); it needs psycommux running (from a cmux terminal), a psycommux whose
-  `confirm` takes `--headline`, `--item`, `--reason` and `--detail` (the phone shows what, which
-  items, why and from where as separate layers), and the phone subscribed. Check with `laplus
-  check-away`.
+  install` puts one there unless a file exists (delete it to take a newer one): laplus's phone app
+  (`adapters/laplus-phone.sh`), or with `PSYCOMMUX=/path/to/psycommux` the psycommux adapter
+  (`adapters/psycommux.sh`; psycommux running from a cmux terminal, with a `confirm` that takes
+  `--headline`, `--item`, `--reason` and `--detail`).
   Approve in time: the whole approval of a request (Touch ID up to 60 s, then the phone) ends
   `LAPLUS_APPROVAL_BUDGET` (90 s) after it arrived, so with `op` (up to 20 s) the agent hears back
   before its 2-minute Bash timeout. A request approved after the agent gave up is not run.
@@ -96,6 +98,33 @@ What has to hold for agents to use 1Password while you are out:
 - **A way back to the screen** for what only the Mac can do (unlock 1Password, authorize after the
   12-hour cap or a daemon restart): macOS Screen Sharing on, reached from the phone with a VNC
   client over Tailscale. In 1Password's dialog choose the password instead of Touch ID.
+
+## The phone app
+
+`laplus phone serve` is a second launch agent (`local.laplus.phone`), separate from the daemon:
+the daemon, which holds 1Password's authorization, opens no network port. The phone service
+listens on `127.0.0.1:8790` (`LAPLUS_PHONE_PORT`); HTTPS in front of it comes from Tailscale:
+
+```sh
+tailscale serve --bg --https=8789 http://127.0.0.1:8790   # once
+laplus phone pair                                          # at the Mac
+```
+
+The app's address is this Mac's Tailscale name on port 8789 (or `LAPLUS_PHONE_URL`). `pair`
+shows it as a QR code with a one-time code (10 minutes, 5 tries). On the phone: open it in
+Safari, Share → Add to Home Screen, open laplus from the Home Screen, enter the code, set up Face
+ID (a passkey for this Mac), and turn on notifications.
+
+A request then arrives as a notification; the app shows what is asked, which items, the reason
+and the session, with Approve and Decline. **Approve asks for Face ID every time**: it signs a
+challenge made for that one request with the passkey, and the service checks the signature
+(`laplus_core::phone`). A stolen cookie or an unlocked phone in someone else's hand can decline,
+not approve. Push messages are encrypted end to end (RFC 8291) and hold the request's summary,
+never a value.
+
+- `laplus phone status`: address, paired phones, push subscriptions, open requests.
+- `laplus phone reset`: forget every paired phone. Log: `~/.laplus/phone.log`; state:
+  `~/.laplus/phone.json` (0600: VAPID key, passkeys' public keys, subscriptions, cookie hashes).
 
 ## Agents on another Mac
 
@@ -155,7 +184,7 @@ echo 'export PATH="$HOME/.local/laplus/bin:$PATH"' >> ~/.zshrc
 - Logs: `~/.laplus/laplus.log`; status: `laplus status`; everything end to end: `laplus doctor`.
 - Drop all grants: `launchctl kickstart -k gui/$(id -u)/local.laplus`.
 - Bypass for one command: `LAPLUS_DISABLE=1 op ...`.
-- Uninstall: `launchctl bootout gui/$(id -u)/local.laplus; rm ~/Library/LaunchAgents/local.laplus.plist; rm -r ~/.local/laplus`, and remove the PATH line.
+- Uninstall: `launchctl bootout gui/$(id -u)/local.laplus; launchctl bootout gui/$(id -u)/local.laplus.phone; rm ~/Library/LaunchAgents/local.laplus{,.phone}.plist; rm -r ~/.local/laplus`, and remove the PATH line.
 - Upgrading from the Python version: `cargo xtask install` replaces the shim and the launch agent; then `uv tool uninstall laplus`.
 
 ## Develop

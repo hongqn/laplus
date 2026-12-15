@@ -19,6 +19,13 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError"] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext"] }
 block2 = "0.6"
+# The phone approver: WebAuthn (passkeys) and Web Push.
+p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "std"] }
+sha2 = "0.10"
+hkdf = "0.12"
+aes-gcm = "0.10"
+tiny_http = "0.12"
+qrcode = { version = "0.14", default-features = false }
 # Tests only.
 proptest = "1"
 insta = "1"

@@ -68,6 +68,8 @@ fn setup(start_daemon: bool) -> Env {
         away_approver: dir.join("no-approver"),
         away_timeout: Duration::from_secs(5),
         host_name: "mac".into(),
+        phone_port: 0,
+        phone_url: None,
     };
     let asked = Arc::new(Mutex::new(vec![]));
     let approve = Arc::new(AtomicBool::new(true));
@@ -520,4 +522,102 @@ fn agent_without_a_reason_sees_the_note() {
         "{}",
         stderr(&r)
     );
+}
+
+/// `laplus phone serve` as its own process: `ask` fails at once without a
+/// paired phone, `pair` gives a code, and the page pairs with it over HTTP.
+#[test]
+fn phone_service_pairs_over_http_and_refuses_without_a_phone() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("lpl-phone-e2e-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let origin = "https://mac.test:8789";
+    let laplus = |args: &[&str]| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_laplus"));
+        c.args(args)
+            .env("LAPLUS_STATE_DIR", &dir)
+            .env("LAPLUS_PHONE_URL", origin)
+            .env("LAPLUS_PHONE_PORT", port.to_string());
+        c
+    };
+    let mut server = laplus(&["phone", "serve"])
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if dir.join("phone.sock").exists()
+            && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let mut ask = laplus(&["phone", "ask"])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    ask.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"headline":"laplus: read","targets":["V > I"],"reason":"","details":[],"brief":"x"}"#)
+        .unwrap();
+    let out = ask.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("laplus phone pair"),
+        "{}",
+        stderr(&out)
+    );
+
+    let pair = laplus(&["phone", "pair"]).output().unwrap();
+    assert!(pair.status.success(), "{}", stderr(&pair));
+    let text = stdout(&pair);
+    assert!(text.contains(origin), "{text}");
+    let code = text
+        .split_whitespace()
+        .find(|w| w.len() == 9 && w.as_bytes()[4] == b'-')
+        .unwrap()
+        .to_owned();
+
+    let http = |request: String| {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(request.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let page = http("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("<title>laplus</title>"));
+    assert!(page.contains("Content-Security-Policy"), "{page}");
+    let body = format!(r#"{{"code":"{code}"}}"#);
+    let post = |origin: &str| {
+        http(format!(
+            "POST /api/pair HTTP/1.1\r\nHost: x\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ))
+    };
+    let forged = post("https://evil.example");
+    assert!(forged.starts_with("HTTP/1.1 403"), "{forged}");
+    let paired = post(origin);
+    assert!(paired.starts_with("HTTP/1.1 200"), "{paired}");
+    assert!(paired.contains("Set-Cookie: laplus_phone="), "{paired}");
+
+    let status = laplus(&["phone", "status"]).output().unwrap();
+    assert!(
+        stdout(&status).contains("\"open_requests\": 0"),
+        "{}",
+        stdout(&status)
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = fs::remove_dir_all(&dir);
 }

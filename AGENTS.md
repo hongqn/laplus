@@ -35,9 +35,11 @@ lint, model), watch it fail, then fix. The checks above exist because each one c
 - `crates/laplus-core/`: every decision, no IO (clippy bans IO here: `crates/laplus-core/clippy.toml`).
   `policy.rs` classifies `op` argv · `refs.rs` op:// references and templates · `gate.rs` the request
   flow over the `Host` trait · `gate/tests.rs` contract and simulation tests with a fake host ·
-  `secret.rs` `Secret` · `wire.rs` shim↔daemon JSON lines · `tests/properties.rs` property tests.
+  `secret.rs` `Secret` · `wire.rs` shim↔daemon JSON lines · `phone.rs` passkey approvals and
+  pairing codes · `tests/properties.rs` property tests.
 - `crates/laplus/`: the macOS shell, one binary (named `op`, it is the shim). `unsafe` lives only in
-  `macos/`. `doctor.rs` checks a live install end to end.
+  `macos/`. `doctor.rs` checks a live install end to end. `phone/` and `web/`: the phone app
+  (`laplus phone`, its own process).
 - `spec/`: the TLA+ model. `xtask/`: the tasks above. `adapters/`: away approvers.
 
 ## Rules

@@ -131,8 +131,11 @@ fn away_approver(cfg: &Config) -> Check {
     if meta.permissions().mode() & 0o111 == 0 {
         return Err(format!("{} is not executable", path.display()));
     }
-    // The psycommux adapter: psycommux must be running to reach the phone.
     let script = fs::read_to_string(path).unwrap_or_default();
+    if script.contains("phone ask") {
+        return phone(cfg);
+    }
+    // The psycommux adapter: psycommux must be running to reach the phone.
     if !script.contains("psycommux") {
         return Ok(format!("{} (not psycommux; not checked)", path.display()));
     }
@@ -153,5 +156,29 @@ fn away_approver(cfg: &Config) -> Check {
             "psycommux is not running: start it from a cmux terminal and keep that terminal open"
                 .into(),
         ),
+    }
+}
+
+/// laplus's own phone app: the service runs, a phone is paired, and it gets
+/// push notifications.
+fn phone(cfg: &Config) -> Check {
+    let status = crate::phone::call(&cfg.phone_socket(), &serde_json::json!({"op": "status"}))
+        .map_err(|e| {
+            format!("{e}; start it: launchctl kickstart -k gui/$(id -u)/local.laplus.phone")
+        })?;
+    let url = status["url"].as_str().unwrap_or_default();
+    match (
+        status["phones"].as_u64().unwrap_or(0),
+        status["push_subscriptions"].as_u64().unwrap_or(0),
+    ) {
+        (0, _) => Err(format!(
+            "laplus phone at {url}: no phone paired; run `laplus phone pair`"
+        )),
+        (_, 0) => Err(format!(
+            "laplus phone at {url}: paired, but notifications are off; turn them on in the app"
+        )),
+        (p, n) => Ok(format!(
+            "laplus phone at {url}: {p} phone(s) paired, {n} push subscription(s)"
+        )),
     }
 }

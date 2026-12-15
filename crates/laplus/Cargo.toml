@@ -15,6 +15,14 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-local-authentication.workspace = true
 block2.workspace = true
+base64.workspace = true
+serde.workspace = true
+p256.workspace = true
+sha2.workspace = true
+hkdf.workspace = true
+aes-gcm.workspace = true
+tiny_http.workspace = true
+qrcode.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
