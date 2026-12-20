@@ -158,7 +158,8 @@ fn pair(cfg: &Config) -> ExitCode {
     };
     let url = r["url"].as_str().unwrap_or_default();
     let code = r["code"].as_str().unwrap_or_default();
-    if let Ok(qr) = qrcode::QrCode::new(url.as_bytes()) {
+    let qr_url = pair_qr_url(url, code);
+    if let Ok(qr) = qrcode::QrCode::new(qr_url.as_bytes()) {
         let art = qr
             .render::<qrcode::render::unicode::Dense1x2>()
             .quiet_zone(true)
@@ -166,12 +167,19 @@ fn pair(cfg: &Config) -> ExitCode {
         println!("{art}");
     }
     println!(
-        "On the phone: open {url} in Safari (scan the code above), Share → Add to Home Screen,\n\
-         open laplus from the Home Screen, and enter this code within {} minutes:\n\n    {code}\n\n\
+        "On the phone: scan the code above (opens {url} with the code ready to copy/fill),\n\
+         Share → Add to Home Screen, open laplus from the Home Screen, and pair within {} minutes:\n\n    {code}\n\n\
          The phone then registers a passkey: every approval asks for its Face ID.",
         server::PAIRING_TTL.as_secs() / 60
     );
     ExitCode::SUCCESS
+}
+
+/// URL put in the pairing QR code: the code lives in the `#` fragment so it
+/// never travels in HTTP requests or server logs.
+fn pair_qr_url(url: &str, code: &str) -> String {
+    let base = url.trim_end_matches('/');
+    format!("{base}/#code={code}")
 }
 
 fn command(cfg: &Config, op: &str) -> ExitCode {
@@ -191,5 +199,22 @@ fn command(cfg: &Config, op: &str) -> ExitCode {
             eprintln!("laplus phone: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pair_qr_url;
+
+    #[test]
+    fn pair_qr_puts_code_in_fragment() {
+        assert_eq!(
+            pair_qr_url("https://mac.ts.net:8789", "ABCD-EFGH"),
+            "https://mac.ts.net:8789/#code=ABCD-EFGH"
+        );
+        assert_eq!(
+            pair_qr_url("https://mac.ts.net:8789/", "ABCD-EFGH"),
+            "https://mac.ts.net:8789/#code=ABCD-EFGH"
+        );
     }
 }

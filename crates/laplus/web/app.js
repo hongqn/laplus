@@ -10,6 +10,13 @@ const main = $("main");
 let state = null;
 let busy = false;
 let shown = "";
+let refreshCtrl = null;
+let scannedCode = (() => {
+  const m = location.hash.match(/^#code=([A-Za-z0-9-]{4,16})$/);
+  if (!m) return "";
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+  return m[1].toUpperCase();
+})();
 
 function el(tag, props, ...kids) {
   const e = Object.assign(document.createElement(tag), props || {});
@@ -28,11 +35,14 @@ const b64 = {
   },
 };
 
-async function api(path, body) {
-  const r = await fetch(path, body === undefined ? { credentials: "same-origin" } : {
-    method: "POST", credentials: "same-origin",
-    headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+async function api(path, body, signal) {
+  const init = body === undefined
+    ? { credentials: "same-origin", signal }
+    : {
+        method: "POST", credentials: "same-origin", signal,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      };
+  const r = await fetch(path, init);
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
   return data;
@@ -41,18 +51,42 @@ async function api(path, body) {
 const standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 const ios = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
 
-async function refresh() {
+async function refresh(force) {
   if (busy) return;
+  if (refreshCtrl) {
+    if (!force) return;
+    refreshCtrl.abort();
+  }
+  const ctrl = new AbortController();
+  refreshCtrl = ctrl;
+  const timer = setTimeout(() => ctrl.abort(), 3500);
   try {
-    state = await api("/api/state");
+    state = await api("/api/state", undefined, ctrl.signal);
     $("status").textContent = "";
   } catch (e) {
-    $("status").textContent = "offline";
+    if (refreshCtrl === ctrl) {
+      $("status").textContent = "offline";
+      if (!state && shown !== "offline") { shown = "offline"; renderOffline(); }
+    }
     return;
+  } finally {
+    clearTimeout(timer);
+    if (refreshCtrl === ctrl) refreshCtrl = null;
   }
   // Redraw only on a change, so typing a code or reading a card is not interrupted.
   const now = JSON.stringify([state.paired, !!state.register, (state.requests || []).map((r) => r.id)]);
   if (now !== shown) { shown = now; render(); }
+}
+
+function renderOffline() {
+  main.replaceChildren();
+  const retry = el("button", { className: "primary", textContent: "Retry now" });
+  retry.onclick = () => refresh(true);
+  main.append(el("div", { className: "card" },
+    el("div", { className: "kicker", textContent: "Offline" }),
+    el("div", { className: "headline", textContent: "Cannot reach your Mac" }),
+    el("p", { className: "mute", textContent: "Turn on Tailscale to load the request. Checking again automatically as soon as you switch back." }),
+    el("div", { className: "actions" }, retry)));
 }
 
 function render() {
@@ -66,29 +100,51 @@ function render() {
 // ---- pairing ---------------------------------------------------------------
 function pairCard() {
   if (ios() && !standalone()) {
+    const copyRow = scannedCode ? (() => {
+      const btn = el("button", { className: "primary", textContent: "Copy pairing code (" + scannedCode + ")" });
+      btn.onclick = async () => {
+        try { await navigator.clipboard.writeText(scannedCode); btn.textContent = "Copied " + scannedCode; }
+        catch (e) { btn.textContent = scannedCode; }
+      };
+      return el("div", { className: "actions" }, btn);
+    })() : null;
     return el("div", { className: "card" },
       el("div", { className: "kicker", textContent: "Set up" }),
       el("div", { className: "headline", textContent: "Add laplus to your Home Screen" }),
+      copyRow,
       el("ol", {},
         el("li", { textContent: "Tap Share, then “Add to Home Screen”." }),
         el("li", { textContent: "Open laplus from the Home Screen." }),
-        el("li", { textContent: "Enter the code that `laplus phone pair` shows on your Mac." })),
+        el("li", { textContent: scannedCode ? "Paste the copied pairing code." : "Enter the code that `laplus phone pair` shows on your Mac." })),
       el("p", { className: "mute", textContent: "Notifications and Face ID approvals work only in the Home Screen app." }));
   }
   const input = el("input", { autocomplete: "one-time-code", autocapitalize: "characters",
-    spellcheck: false, placeholder: "ABCD-EFGH", maxLength: 9 });
+    spellcheck: false, placeholder: "ABCD-EFGH", maxLength: 9, value: scannedCode });
   const err = el("p", { className: "error" });
   const go = el("button", { className: "primary", textContent: "Pair this phone" });
+  const paste = navigator.clipboard && navigator.clipboard.readText ? (() => {
+    const btn = el("button", { textContent: "Paste" });
+    btn.onclick = async () => {
+      err.textContent = "";
+      try {
+        const text = (await navigator.clipboard.readText()).trim().toUpperCase();
+        const m = text.match(/([A-Z0-9]{4}-?[A-Z0-9]{4})/);
+        if (!m) { err.textContent = "No pairing code on the clipboard."; return; }
+        input.value = m[1];
+      } catch (e) { err.textContent = "Could not read clipboard."; }
+    };
+    return btn;
+  })() : null;
   go.onclick = async () => {
     go.disabled = true; err.textContent = "";
-    try { await api("/api/pair", { code: input.value }); await refresh(); }
+    try { await api("/api/pair", { code: input.value }); scannedCode = ""; await refresh(true); }
     catch (e) { err.textContent = e.message; go.disabled = false; }
   };
   return el("div", { className: "card" },
     el("div", { className: "kicker", textContent: "Pair" }),
     el("div", { className: "headline", textContent: "Enter the pairing code" }),
-    el("p", { className: "mute", textContent: "Run `laplus phone pair` on your Mac to get one." }),
-    input, err, el("div", { className: "actions" }, go));
+    el("p", { className: "mute", textContent: "Scan the QR code from `laplus phone pair` to copy the code, or type it below." }),
+    input, err, el("div", { className: "actions" }, paste, go));
 }
 
 function passkeyCard() {
@@ -115,7 +171,7 @@ function passkeyCard() {
       });
     } catch (e) { err.textContent = e.message; go.disabled = false; }
     busy = false;
-    await refresh();
+    await refresh(true);
   };
   return el("div", { className: "card" },
     el("div", { className: "kicker", textContent: "Paired" }),
@@ -142,7 +198,7 @@ function requestCard(r) {
   decline.onclick = async () => {
     lock(true); err.textContent = "";
     try { await api("/api/decline", { id: r.id }); } catch (e) { err.textContent = e.message; }
-    lock(false); shown = ""; await refresh();
+    lock(false); shown = ""; await refresh(true);
   };
   approve.onclick = async () => {
     lock(true); err.textContent = "";
@@ -157,7 +213,7 @@ function requestCard(r) {
         client_data: b64.enc(res.clientDataJSON), signature: b64.enc(res.signature),
       });
     } catch (e) { err.textContent = e.message; }
-    lock(false); await refresh();
+    lock(false); await refresh(true);
   };
   const items = r.items || [];
   return el("div", { className: "card" },
@@ -212,8 +268,11 @@ async function subscribe(note, ask) {
 }
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.addEventListener("message", () => refresh());
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", () => refresh(true));
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden) refresh(); }, 2000);
-refresh();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(true); });
+window.addEventListener("pageshow", () => refresh(true));
+window.addEventListener("online", () => refresh(true));
+setInterval(() => { if (!document.hidden) refresh(false); }, 1500);
+refresh(true);
