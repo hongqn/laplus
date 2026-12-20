@@ -160,7 +160,7 @@ function passkeyCard() {
         challenge: b64.dec(r.challenge),
         pubKeyCredParams: [{ type: "public-key", alg: -7 }],
         authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required",
-                                  residentKey: "preferred" },
+                                  residentKey: "required" },
         attestation: "none", timeout: 120000,
       } });
       const res = cred.response;
@@ -203,9 +203,11 @@ function requestCard(r) {
   approve.onclick = async () => {
     lock(true); err.textContent = "";
     try {
+      // Omit allowCredentials so iOS shows the native passkey picker (including
+      // 1Password) instead of falling back to cross-device QR; the server still
+      // checks credential_id and signature against the registered passkeys.
       const got = await navigator.credentials.get({ publicKey: {
         challenge: b64.dec(r.challenge), rpId: state.rp_id, userVerification: "required", timeout: 60000,
-        allowCredentials: state.credentials.map((id) => ({ type: "public-key", id: b64.dec(id) })),
       } });
       const res = got.response;
       await api("/api/approve", {

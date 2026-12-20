@@ -2,7 +2,7 @@
 // notification while Tailscale is off still opens the app immediately and
 // retries once connected; shows pushed requests while closed and opens the app
 // when tapped. Holds no secret: pushes carry only the request's summary.
-const CACHE = "laplus-shell-v1";
+const CACHE = "laplus-shell-v2";
 const SHELL = ["/", "/app.js", "/icon.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
