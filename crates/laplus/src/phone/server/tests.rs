@@ -194,6 +194,12 @@ fn strangers_see_and_do_nothing() {
         200,
         "the page itself is public"
     );
+    let ver = s.status()["version"].as_str().unwrap().to_owned();
+    assert_eq!(ver.len(), 6);
+    let page = String::from_utf8_lossy(&s.handle(&get("/", None)).body).into_owned();
+    assert!(page.contains(&format!("v{ver}")), "{page}");
+    let sw = String::from_utf8_lossy(&s.handle(&get("/sw.js", None)).body).into_owned();
+    assert!(sw.contains(&format!("laplus-shell-{ver}")), "{sw}");
     assert_eq!(s.handle(&get("/icon.png", None)).status, 200);
 }
 

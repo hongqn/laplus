@@ -25,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use laplus_core::phone::{self, Assertion, Expect, PairOutcome, Pairing};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::store::{Store, StoredPasskey, session_hash};
 use super::{B64, push};
@@ -44,6 +45,23 @@ const APP: &str = include_str!("../../web/app.js");
 const WORKER: &str = include_str!("../../web/sw.js");
 const MANIFEST: &str = include_str!("../../web/manifest.webmanifest");
 const ICON: &[u8] = include_bytes!("../../web/icon.png");
+
+/// Short content hash of the embedded web assets, shown in the app footer and
+/// used to version the service worker cache automatically.
+fn asset_version() -> String {
+    let mut h = Sha256::new();
+    for part in [
+        INDEX.as_bytes(),
+        APP.as_bytes(),
+        WORKER.as_bytes(),
+        MANIFEST.as_bytes(),
+        ICON,
+    ] {
+        h.update(part);
+    }
+    let digest = h.finalize();
+    super::hex(&digest[..3])
+}
 
 /// The answer for a waiting `laplus phone ask`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,6 +214,7 @@ impl Service {
         let mut inner = lock(&self.inner);
         self.drop_gone(&mut inner);
         json!({"ok": true, "url": self.origin,
+               "version": asset_version(),
                "phones": inner.store.data.passkeys.len(),
                "push_subscriptions": inner.store.data.subscriptions.len(),
                "open_requests": inner.open.len()})
@@ -331,10 +350,17 @@ impl Service {
     }
 
     fn get(&self, req: &Req) -> Resp {
+        let ver = asset_version();
         match req.path.split('?').next().unwrap_or_default() {
-            "/" | "/index.html" => Resp::asset("text/html; charset=utf-8", INDEX.as_bytes()),
+            "/" | "/index.html" => {
+                let html = INDEX.replace("__VER__", &ver);
+                Resp::asset("text/html; charset=utf-8", html.as_bytes())
+            }
             "/app.js" => Resp::asset("text/javascript; charset=utf-8", APP.as_bytes()),
-            "/sw.js" => Resp::asset("text/javascript; charset=utf-8", WORKER.as_bytes()),
+            "/sw.js" => {
+                let sw = WORKER.replace("__VER__", &ver);
+                Resp::asset("text/javascript; charset=utf-8", sw.as_bytes())
+            }
             "/manifest.webmanifest" => {
                 Resp::asset("application/manifest+json", MANIFEST.as_bytes())
             }

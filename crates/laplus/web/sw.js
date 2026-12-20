@@ -2,7 +2,7 @@
 // notification while Tailscale is off still opens the app immediately and
 // retries once connected; shows pushed requests while closed and opens the app
 // when tapped. Holds no secret: pushes carry only the request's summary.
-const CACHE = "laplus-shell-v2";
+const CACHE = "laplus-shell-__VER__";
 const SHELL = ["/", "/app.js", "/icon.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -26,19 +26,22 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
   const key = req.mode === "navigate" || url.pathname === "/" ? "/" : url.pathname;
   if (!SHELL.includes(key)) return;
-  // Serve the cached shell at once (offline/Tailscale-off safe) and refresh in the background.
+  // Network-first with a short timeout: online opens pick up new shells on the
+  // first load; offline/Tailscale-off opens fall back to the cached shell fast.
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
-    const cached = await cache.match(key);
-    const fresh = fetch(key).then((r) => {
-      if (r && r.ok) cache.put(key, r.clone());
-      return r;
-    }).catch(() => null);
-    if (cached) {
-      event.waitUntil(fresh);
-      return cached;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1200);
+    try {
+      const r = await fetch(key, { cache: "no-cache", signal: ctrl.signal });
+      if (r && r.ok) {
+        cache.put(key, r.clone());
+        return r;
+      }
+    } catch (e) {} finally {
+      clearTimeout(timer);
     }
-    return (await fresh) || new Response("Offline", { status: 503 });
+    return (await cache.match(key)) || new Response("Offline", { status: 503 });
   })());
 });
 
