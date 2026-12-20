@@ -22,7 +22,7 @@ MONO = "ui-monospace, 'SF Mono', Menlo, Consolas, monospace"
 SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
 
 AMBER, GREEN, BLUE, PURPLE, RED = "#f5a524", "#3fb950", "#58a6ff", "#d2a8ff", "#f85149"
-SESSION = "myapp · 3f9a2c1e"
+SESSION = "macstudio · myapp · 3f9a2c1e"
 
 # ------------------------------------------------------------ animation helpers
 
@@ -125,9 +125,11 @@ def icon_key(x, y):
 for a, b in (("agent", "laplus"), ("laplus", "op")):
     out.append(f'<line x1="{NODES[a] + 105}" y1="{NY}" x2="{NODES[b] - 105}" y2="{NY}" stroke="#30363d" '
                f'stroke-width="2" stroke-dasharray="4 5"/>')
-out.append(node("agent", "Claude Code", "your coding agent", icon_term))
-out.append(node("laplus", "laplus", "the approval gate", icon_shield))
-out.append(node("op", "1Password", "your secrets", icon_key))
+out.append(text((NODES["agent"] + NODES["laplus"]) / 2, NY - 10, "SSH / Rex", size=10.5, fill="#8b949e",
+                font=MONO, anchor="middle"))
+out.append(node("agent", "Coding Agent", "macstudio · no 1Password", icon_term))
+out.append(node("laplus", "laplus", "on your MacBook", icon_shield))
+out.append(node("op", "1Password", "stays on MacBook", icon_key))
 
 
 def status(label, color, start, end):
@@ -174,7 +176,8 @@ def trip(t0, held_until=None, color=AMBER, onward=GREEN):
 out.append(f'<rect x="{TX}" y="{TY}" width="{TW}" height="{TH}" rx="12" fill="#0d1117" stroke="#30363d"/>')
 for i, c in enumerate(("#ff5f57", "#febc2e", "#28c840")):
     out.append(f'<circle cx="{TX + 18 + i * 18}" cy="{TY + 17}" r="5.5" fill="{c}"/>')
-out.append(text(TX + TW / 2, TY + 21, "Claude Code · Bash tool · ~/myapp", size=12, fill="#8b949e", anchor="middle"))
+out.append(text(TX + TW / 2, TY + 21, "macstudio (remote · no 1Password) · ~/myapp", size=12, fill="#8b949e",
+                anchor="middle"))
 LINE = 21
 
 
@@ -208,9 +211,9 @@ def wallpaper(start, end, away=False):
     parts = [f'<rect x="{PX}" y="{PY}" width="{PW}" height="{PH}" rx="12" fill="url(#wall)"/>']
     if away:
         parts += [f'<rect x="{PX}" y="{PY}" width="{PW}" height="{PH}" rx="12" fill="#05070d" opacity="0.72"/>',
-                  text(PX + 16, PY + 26, "Your Mac · you are away", size=12.5, fill="#c9d1d9")]
+                  text(PX + 16, PY + 26, "Your MacBook · away", size=12.5, fill="#c9d1d9")]
     else:
-        parts.append(text(PX + 16, PY + PH - 14, "your Mac", size=12, fill="#ffffffb0"))
+        parts.append(text(PX + 16, PY + PH - 14, "your MacBook · Touch ID", size=12, fill="#ffffffb0"))
     return g(start, end, *parts)
 
 
@@ -272,6 +275,7 @@ def phone(start, tap_at, end):
             f'stroke="#8b949e" stroke-width="2.5"/>',
             f'<rect x="{fx + fw / 2 - 30}" y="{fy + 11}" width="60" height="15" rx="7.5" fill="#000"/>',
             f'<rect x="{cx}" y="{cy}" width="{cw}" height="206" rx="16" fill="#1f2228" stroke="#30363d"/>',
+            laplus_icon(cx + cw - 34, cy + 10, 24, 6),
             text(cx + 14, cy + 21, "APPROVAL REQUESTED", size=9.5, fill=AMBER, weight=700,
                  extra='letter-spacing="0.6"'),
             text(cx + 14, cy + 45, "laplus: read", size=16, fill="#f0f6fc", weight=800),
@@ -279,12 +283,12 @@ def phone(start, tap_at, end):
             text(cx + 18, cy + 72, "Prod › AWS › secret-key", size=11, fill="#f0f6fc", weight=700, font=MONO),
             text(cx + 14, cy + 99, "REASON", size=9, fill="#8b949e", weight=700, extra='letter-spacing="0.6"'),
             text(cx + 14, cy + 117, "deploy", size=15, fill=AMBER, weight=700),
-            text(cx + 14, cy + 138, f"Session: {SESSION}", size=11, fill="#8b949e")]
+            text(cx + 14, cy + 138, "macstudio · myapp", size=11, fill="#8b949e")]
     by = cy + 158
     body += [f'<rect x="{cx + 10}" y="{by}" width="{cw / 2 - 15}" height="32" rx="10" fill="#da3633"/>',
              text(cx + 10 + (cw / 2 - 15) / 2, by + 21, "Decline", size=13, fill="#fff", weight=700, anchor="middle"),
              f'<rect x="{cx + cw / 2 + 5}" y="{by}" width="{cw / 2 - 15}" height="32" rx="10" fill="#238636"/>',
-             text(cx + cw * 0.75 - 5, by + 21, "Approve", size=13, fill="#fff", weight=700, anchor="middle"),
+             text(cx + cw * 0.75 - 5, by + 21, "Face ID", size=12.5, fill="#fff", weight=700, anchor="middle"),
              f'<circle cx="{cx + cw * 0.75 - 5}" cy="{by + 16}" r="4" fill="none" stroke="#fff" stroke-width="3" '
              f'opacity="0">'
              + track("opacity", [(tap_at, 0), (tap_at + 0.05, 0.9), (tap_at + 0.7, 0)])
@@ -293,7 +297,7 @@ def phone(start, tap_at, end):
 
 
 # ------------------------------------------------------------ captions and progress
-STEPS = ["Away: agent stuck", "Approve on your phone", "At the Mac: Touch ID", "Once per item", "Writes always ask"]
+STEPS = ["Away: agent stuck", "Phone: Face ID", "Remote → Touch ID", "Once per item", "Writes always ask"]
 
 
 def caption(s, start, end, with_laplus=True):
@@ -388,7 +392,7 @@ out += p
 out.append(status("ALLOWED", GREEN, tap + 0.3, S1))
 out.append(line(2, KEY, landed, S1, PURPLE))
 out.append(line(4, "● Got it. Deploying to prod…", landed + 0.4, S1, GREEN))
-out.append(caption("The request comes to your phone. One tap, and the agent goes on.", P, S1))
+out.append(caption("Away? Approve with Face ID on your phone — the remote agent goes on.", P, S1))
 
 # S1: at the Mac, the first read asks with Touch ID
 c = S1 + 0.3
@@ -404,7 +408,7 @@ p, landed = trip(ask, ask + 3.0)
 out += p
 out.append(status("ALLOWED", GREEN, ask + 3.0, S2))
 out.append(line(2, VALUE, landed, S3, PURPLE))
-out.append(caption("At your Mac: Touch ID says what is read, and why.", S1, S2))
+out.append(caption("Remote Mac runs the agent; Touch ID pops up on your MacBook.", S1, S2))
 
 # S2: same session, same item
 c = S2 + 0.3
@@ -443,9 +447,9 @@ out.append(f'<g>{window(0, INTRO, 0.5)}'
            + laplus_icon(W / 2 - 42, 112, 84, 20)
            + text(W / 2, 268, "laplus", size=72, fill="url(#brand)", weight=800, anchor="middle",
                   extra='letter-spacing="-2"')
-           + text(W / 2, 322, "Approve your coding agent's 1Password access from your phone.", size=23,
+           + text(W / 2, 322, "Approve local & remote agents' 1Password access.", size=23,
                   fill="#e6edf3", weight=500, anchor="middle")
-           + text(W / 2, 358, "A tap on your phone when you're away · Touch ID at your Mac · every item named",
+           + text(W / 2, 358, "Touch ID on your MacBook · Face ID on your phone · zero 1Password on remote hosts",
                   size=15, fill="#8b949e", anchor="middle")
            + "</g>")
 
