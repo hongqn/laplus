@@ -18,8 +18,7 @@
          font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
          padding: calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px); }
   header { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
-  header .logo { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
-                 background: linear-gradient(135deg, #58a6ff, #bc8cff); font-weight: 800; font-size: 13px; }
+  header .logo { width: 32px; height: 32px; border-radius: 8px; display: block; }
   header h1 { font-size: 20px; margin: 0; flex: 1; }
   header .dot { font-size: 13px; color: var(--mute); }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px;
@@ -52,7 +51,7 @@
 </style>
 </head>
 <body>
-<header><div class="logo">La+</div><h1>laplus</h1><span class="dot" id="status"></span></header>
+<header><img class="logo" src="/icon.png" alt=""><h1>laplus</h1><span class="dot" id="status"></span></header>
 <main id="main"></main>
 <script src="/app.js"></script>
 </body>
