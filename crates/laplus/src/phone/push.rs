@@ -87,14 +87,23 @@ pub enum Outcome {
 /// (a 32-byte P-256 secret).
 pub fn send(sub: &Subscription, vapid: &[u8], message: &serde_json::Value) -> Outcome {
     match try_send(sub, vapid, message) {
-        Ok(200..=299) => Outcome::Sent,
-        Ok(404 | 410) => Outcome::Gone,
-        Ok(status) => Outcome::Failed(format!("push service answered {status}")),
+        Ok((200..=299, _)) => Outcome::Sent,
+        Ok((404 | 410, _)) => Outcome::Gone,
+        Ok((status, detail)) if detail.is_empty() => {
+            Outcome::Failed(format!("push service answered {status}"))
+        }
+        Ok((status, detail)) => {
+            Outcome::Failed(format!("push service answered {status}: {detail}"))
+        }
         Err(e) => Outcome::Failed(e),
     }
 }
 
-fn try_send(sub: &Subscription, vapid: &[u8], message: &serde_json::Value) -> Result<u16, String> {
+fn try_send(
+    sub: &Subscription,
+    vapid: &[u8],
+    message: &serde_json::Value,
+) -> Result<(u16, String), String> {
     let p256dh = B64.decode(&sub.p256dh).map_err(|e| e.to_string())?;
     let auth = B64.decode(&sub.auth).map_err(|e| e.to_string())?;
     let salt: [u8; 16] = super::random();
@@ -111,8 +120,8 @@ fn try_send(sub: &Subscription, vapid: &[u8], message: &serde_json::Value) -> Re
         "url = \"{}\"\nrequest = \"POST\"\nheader = \"TTL: 86400\"\nheader = \"Urgency: high\"\n\
          header = \"Content-Encoding: aes128gcm\"\n\
          header = \"Content-Type: application/octet-stream\"\nheader = \"Authorization: {}\"\n\
-         data-binary = \"@-\"\nsilent\nshow-error\nmax-time = {}\noutput = \"/dev/null\"\n\
-         write-out = \"%{{http_code}}\"\n",
+         data-binary = \"@-\"\nsilent\nshow-error\nmax-time = {}\n\
+         write-out = \"\\n%{{http_code}}\"\n",
         sub.endpoint,
         authorization,
         CURL_TIMEOUT.as_secs()
@@ -133,13 +142,29 @@ fn try_send(sub: &Subscription, vapid: &[u8], message: &serde_json::Value) -> Re
     });
     let _ = std::fs::remove_file(&file);
     let out = out.map_err(|e| format!("cannot run curl: {e}"))?;
-    match String::from_utf8_lossy(&out.stdout).trim().parse::<u16>() {
-        Ok(c) if c != 0 => Ok(c),
+    match parse_curl_response(&out.stdout) {
+        Some((c, detail)) if c != 0 => Ok((c, detail)),
         _ => Err(format!(
             "push service unreachable: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         )),
     }
+}
+
+/// Parse curl's stdout from `write-out = "\n%{http_code}"`: status code plus a
+/// short single-line error detail from the response body (if any).
+fn parse_curl_response(stdout: &[u8]) -> Option<(u16, String)> {
+    let text = String::from_utf8_lossy(stdout);
+    let (body, code) = text.rsplit_once('\n')?;
+    let status = code.trim().parse::<u16>().ok()?;
+    let detail: String = body
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect();
+    Some((status, detail))
 }
 
 fn now_secs() -> u64 {
@@ -170,7 +195,7 @@ pub fn vapid_header(vapid: &[u8], audience: &str, now: u64) -> Result<String, St
     let key = SigningKey::from_slice(vapid).map_err(|_| "bad VAPID key")?;
     let header = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
     let claims = B64.encode(
-        json!({"aud": audience, "exp": now + 12 * 3600, "sub": "mailto:laplus@localhost"})
+        json!({"aud": audience, "exp": now + 12 * 3600, "sub": "https://github.com/hongqn/laplus"})
             .to_string(),
     );
     let signed = format!("{header}.{claims}");
@@ -311,5 +336,23 @@ mod tests {
             serde_json::from_slice(&B64.decode(claims).unwrap()).unwrap();
         assert_eq!(claims["aud"], "https://web.push.apple.com");
         assert_eq!(claims["exp"], 1000 + 12 * 3600);
+        // Apple's web.push.apple.com rejects `@localhost` subjects with 403 BadJwtToken.
+        let sub = claims["sub"].as_str().unwrap_or_default();
+        assert!(
+            (sub.starts_with("https://") || sub.starts_with("mailto:"))
+                && !sub.contains("localhost")
+                && sub.contains('.'),
+            "VAPID sub must name a real domain, got {sub:?}"
+        );
+    }
+
+    #[test]
+    fn parses_curl_status_and_error_detail() {
+        assert_eq!(parse_curl_response(b"\n201"), Some((201, String::new())));
+        assert_eq!(
+            parse_curl_response(b"{\"reason\":\"BadJwtToken\"}\n403"),
+            Some((403, "{\"reason\":\"BadJwtToken\"}".into()))
+        );
+        assert_eq!(parse_curl_response(b"garbage"), None);
     }
 }
