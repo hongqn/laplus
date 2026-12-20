@@ -1,0 +1,12 @@
+---
+source: crates/laplus-core/src/gate/tests.rs
+expression: "seen(&asked(&g)[0])"
+---
+--- Touch ID (macOS shows "laplus is trying to" before it) ---
+read 1 item from 1Password:
+SA › Server root
+
+Why: check the Cloudflare token
+Session: proj · 100
+--- phone ---
+laplus: read SA › Server root for “check the Cloudflare token” (session proj · 100)

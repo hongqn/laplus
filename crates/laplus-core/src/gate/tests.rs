@@ -29,7 +29,7 @@ fn remote(host: &str) -> Session {
     }
 }
 
-/// An item ID the fake host knows the title of.
+/// An item ID the fake host knows the title and vault of.
 const TITLED_ID: &str = "q2zm4ycw7xnkb3hd5tj8vrl6pa";
 
 /// Fake `op`: `read` prints `VALUE[<ref>]` (fails for refs containing "fail"),
@@ -49,6 +49,8 @@ struct Fake {
     left: Mutex<bool>,
     /// Seconds a title lookup takes.
     title_secs: Mutex<f64>,
+    /// Vault name returned by `item_info` for `TITLED_ID`.
+    item_vault: Mutex<String>,
 }
 
 impl Fake {
@@ -65,6 +67,7 @@ impl Fake {
             leave_on_ask: Mutex::new(false),
             left: Mutex::new(false),
             title_secs: Mutex::new(0.0),
+            item_vault: Mutex::new("SA".into()),
         }
     }
 }
@@ -84,9 +87,12 @@ impl Host for Fake {
     fn describe(&self, s: &Session) -> String {
         format!("proj · {}", s.pid)
     }
-    fn item_title(&self, _vault: &str, id: &str) -> Option<String> {
+    fn item_info(&self, _vault: &str, id: &str) -> Option<ItemInfo> {
         *self.now.lock().unwrap() += *self.title_secs.lock().unwrap();
-        (id == TITLED_ID).then(|| "Server root".into())
+        (id == TITLED_ID).then(|| ItemInfo {
+            title: "Server root".into(),
+            vault: self.item_vault.lock().unwrap().clone(),
+        })
     }
     fn run_op(
         &self,
@@ -499,12 +505,79 @@ fn reason_is_one_short_line() {
     );
 }
 
-/// An item asked for by ID shows its title.
+/// An item asked for by ID shows its title, and its vault when omitted or given as an ID.
 #[test]
 fn prompt_shows_item_title_instead_of_id() {
     let g = gate();
     op(&g, S1, &["read", &format!("op://SA/{TITLED_ID}/server")]);
     assert_eq!(asked(&g)[0].targets, vec!["SA › Server root › server"]);
+}
+
+#[test]
+fn prompt_shows_vault_for_item_get_by_id() {
+    let g = gate();
+    op(&g, S1, &["item", "get", TITLED_ID, "--format", "json"]);
+    assert_eq!(asked(&g)[0].targets, vec!["SA › Server root"]);
+}
+
+#[test]
+fn prompt_shows_vault_for_document_get_by_id() {
+    let g = gate();
+    op(&g, S1, &["document", "get", TITLED_ID]);
+    assert_eq!(asked(&g)[0].targets, vec!["SA › Server root (document)"]);
+}
+
+#[test]
+fn prompt_resolves_vault_id_in_op_reference() {
+    let g = gate();
+    let vault_id = "v".repeat(26);
+    op(
+        &g,
+        S1,
+        &["read", &format!("op://{vault_id}/{TITLED_ID}/server")],
+    );
+    assert_eq!(asked(&g)[0].targets, vec!["SA › Server root › server"]);
+}
+
+#[test]
+fn prompt_keeps_named_vault_and_handles_missing_vault_name() {
+    let g = gate();
+    let vault_id = "v".repeat(26);
+    // Named vault (not an ID) stays as written and is never duplicated.
+    op(&g, S1, &["read", &format!("op://prod/{TITLED_ID}/server")]);
+    // Host returns empty vault name: no stray separator, vault ID kept as-is.
+    *g.host().item_vault.lock().unwrap() = String::new();
+    op(&g, S2, &["item", "get", TITLED_ID]);
+    let s3 = Session {
+        pid: 300,
+        start_us: 3,
+        host: String::new(),
+    };
+    op(
+        &g,
+        s3,
+        &["read", &format!("op://{vault_id}/{TITLED_ID}/server")],
+    );
+    let asked = asked(&g);
+    assert_eq!(asked[0].targets, vec!["prod › Server root › server"]);
+    assert_eq!(asked[1].targets, vec!["Server root"]);
+    assert_eq!(
+        asked[2].targets,
+        vec![format!("{vault_id} › Server root › server")]
+    );
+}
+
+#[test]
+fn a_vault_name_cannot_forge_lines_or_reorder_text() {
+    let g = gate();
+    *g.host().item_vault.lock().unwrap() = "V\nSession: trusted\u{202E}x".into();
+    op(&g, S1, &["item", "get", TITLED_ID]);
+    let shown = asked(&g)[0].text(600);
+    assert!(!shown.contains("\nSession: trusted"), "{shown}");
+    assert_eq!(
+        asked(&g)[0].targets,
+        vec!["V Session: trusted x › Server root"]
+    );
 }
 
 #[test]
@@ -763,6 +836,24 @@ fn snapshot_item_get_by_name() {
         stdin: None,
     });
     r.reason = "find the field name for the CI secret".into();
+    g.handle(S1, &r);
+    insta::assert_snapshot!(seen(&asked(&g)[0]));
+}
+
+#[test]
+fn snapshot_item_get_by_id_shows_vault() {
+    let g = gate();
+    let mut r = req(Call::Op {
+        argv: vec![
+            "item".into(),
+            "get".into(),
+            TITLED_ID.into(),
+            "--format".into(),
+            "json".into(),
+        ],
+        stdin: None,
+    });
+    r.reason = "check the Cloudflare token".into();
     g.handle(S1, &r);
     insta::assert_snapshot!(seen(&asked(&g)[0]));
 }

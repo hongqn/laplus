@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use laplus_core::{Answer, AuditEntry, Host, OpOutput, Prompt, Session};
+use laplus_core::{Answer, AuditEntry, Host, ItemInfo, OpOutput, Prompt, Session};
 
 use crate::config::Config;
 use crate::{away, child, macos};
@@ -125,7 +125,7 @@ impl Host for SystemHost {
         }
     }
 
-    fn item_title(&self, vault: &str, id: &str) -> Option<String> {
+    fn item_info(&self, vault: &str, id: &str) -> Option<ItemInfo> {
         let mut argv: Vec<String> = ["item", "list", "--format", "json"]
             .map(String::from)
             .into();
@@ -134,10 +134,7 @@ impl Host for SystemHost {
         }
         let mut cmd = self.op_command(&argv, "/", &BTreeMap::new());
         let out = child::run(&mut cmd, None, TITLE_TIMEOUT).ok()??;
-        let items: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).ok()?;
-        items.iter().find(|i| i["id"].as_str() == Some(id))?["title"]
-            .as_str()
-            .map(str::to_owned)
+        parse_item_info(&out.stdout, id)
     }
 
     fn read_file(&self, path: &Path) -> io::Result<String> {
@@ -231,5 +228,45 @@ fn touchid(prompt: &Prompt, timeout: Duration) -> Option<Answer> {
         }
         Ok(None) => None,
         Err(e) => Some(Answer::no(format!("cannot show the Touch ID dialog: {e}"))),
+    }
+}
+
+/// Extract title and vault name for `id` from `op item list --format json`.
+fn parse_item_info(json: &[u8], id: &str) -> Option<ItemInfo> {
+    let items: Vec<serde_json::Value> = serde_json::from_slice(json).ok()?;
+    let item = items.iter().find(|i| i["id"].as_str() == Some(id))?;
+    let title = item["title"].as_str()?.to_owned();
+    let vault = item["vault"]["name"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    Some(ItemInfo { title, vault })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_title_and_vault_name_from_item_list() {
+        let json = br#"[
+            {"id": "aaa", "title": "Cloudflare", "vault": {"id": "v1", "name": "SA"}},
+            {"id": "bbb", "title": "NoVault"}
+        ]"#;
+        assert_eq!(
+            parse_item_info(json, "aaa"),
+            Some(ItemInfo {
+                title: "Cloudflare".into(),
+                vault: "SA".into(),
+            })
+        );
+        assert_eq!(
+            parse_item_info(json, "bbb"),
+            Some(ItemInfo {
+                title: "NoVault".into(),
+                vault: String::new(),
+            })
+        );
+        assert_eq!(parse_item_info(json, "missing"), None);
     }
 }

@@ -273,6 +273,14 @@ pub struct AuditEntry {
     pub rc: i32,
 }
 
+/// Metadata for an item looked up by ID, so prompts can name what the owner approves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemInfo {
+    pub title: String,
+    /// Human-readable vault name, if known.
+    pub vault: String,
+}
+
 /// Everything the gate needs from the outside world.
 ///
 /// The daemon implements it for real; tests use a fake. Implementations must
@@ -285,10 +293,10 @@ pub trait Host: Send + Sync {
     fn ask(&self, prompt: &Prompt, within: Duration) -> Answer;
     /// Short label for a session in prompts, e.g. `laplus · 42e457c0`.
     fn describe(&self, session: &Session) -> String;
-    /// The title of the item with ID `id` (in `vault`, if not empty), so a
-    /// prompt can name what the owner approves. Metadata only; `None` if
-    /// unknown or slow to find.
-    fn item_title(&self, vault: &str, id: &str) -> Option<String>;
+    /// The title and vault name of the item with ID `id` (in `vault`, if not
+    /// empty), so a prompt can name what the owner approves. Metadata only;
+    /// `None` if unknown or slow to find.
+    fn item_info(&self, vault: &str, id: &str) -> Option<ItemInfo>;
     /// Run the real `op` with `argv`. `caller_env` holds the caller's `OP_*`
     /// variables; the host decides which to pass on.
     fn run_op(
@@ -713,16 +721,24 @@ impl<H: Host> Gate<H> {
         Ok(Approval::new(action, items))
     }
 
-    /// `target` as the owner sees it: `V › title › field` for an item named
-    /// by ID whose title the host can find, else `V › ID › field`.
+    /// `target` as the owner sees it: `Vault › title › field` for an item named
+    /// by ID whose metadata the host can find, else `V › ID › field`.
     fn shown(&self, target: &str, items: &[ItemKey]) -> String {
         let mut shown = display_target(target);
         for k in items {
             if policy::is_item_id(&k.item)
                 && shown.contains(&k.item)
-                && let Some(title) = self.host.item_title(&k.vault, &k.item)
+                && let Some(info) = self.host.item_info(&k.vault, &k.item)
             {
-                shown = shown.replace(&k.item, &title);
+                let item = if k.vault.is_empty() && !info.vault.is_empty() {
+                    format!("{} › {}", info.vault, info.title)
+                } else {
+                    info.title
+                };
+                shown = shown.replace(&k.item, &item);
+                if policy::is_item_id(&k.vault) && !info.vault.is_empty() {
+                    shown = shown.replace(&k.vault, &info.vault);
+                }
             }
         }
         shown
