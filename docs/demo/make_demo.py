@@ -7,8 +7,14 @@ Items, sessions and values are made up.
 Run: python3 docs/demo/make_demo.py
 """
 
+from base64 import b64encode
 from html import escape
 from pathlib import Path
+
+ICON_DATA_URI = (
+    "data:image/png;base64,"
+    + b64encode((Path(__file__).resolve().parents[2] / "crates/laplus/web/icon.png").read_bytes()).decode("ascii")
+)
 
 T = 36.9  # loop, seconds
 W, H = 960, 560
@@ -98,9 +104,16 @@ def icon_term(x, y):
             + text(x - 8, y + 5, ">_", size=11, fill=GREEN, font=MONO, weight=700))
 
 
+def laplus_icon(x, y, size, rx):
+    cid = uid("ic")
+    defs.append(f'<clipPath id="{cid}"><rect x="{x}" y="{y}" width="{size}" height="{size}" rx="{rx}"/></clipPath>')
+    s = size / 180
+    return (f'<g clip-path="url(#{cid})">'
+            f'<use href="#laplus-icon" transform="translate({x} {y}) scale({s:.6f})"/></g>')
+
+
 def icon_shield(x, y):
-    return (f'<path d="M{x} {y - 15} l12 5 v8 c0 8 -6 13 -12 16 c-6 -3 -12 -8 -12 -16 v-8 z" fill="url(#brand)"/>'
-            + text(x, y + 5, "+", size=15, fill="#fff", weight=800, anchor="middle"))
+    return laplus_icon(x - 15, y - 15, 30, 7)
 
 
 def icon_key(x, y):
@@ -209,8 +222,7 @@ def touch_id(what, why, items, session, start, ok_at, end):
     y = PY + (PH - h) / 2
     body = [
         f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="#f2f2f4" filter="url(#shadow)"/>',
-        f'<rect x="{x + 18}" y="{y + 16}" width="34" height="34" rx="8" fill="url(#brand)"/>',
-        text(x + 35, y + 38, "La+", size=12.5, fill="#fff", weight=800, anchor="middle"),
+        laplus_icon(x + 18, y + 16, 34, 8),
         text(x + 64, y + 29, "laplus is trying to", size=12, fill="#6e6e73"),
         text(x + 64, y + 47, what, size=15, fill="#111", weight=800),
         f'<rect x="{x + 14}" y="{y + 60}" width="{w - 28}" height="{len(items) * 21 + 10}" rx="8" '
@@ -428,11 +440,12 @@ out.append(progress([(A, P), (P, S1), (S1, S2), (S2, S3), (S3, T - 0.4)]))
 # the title card, over everything
 out.append(f'<g>{window(0, INTRO, 0.5)}'
            f'<rect width="{W}" height="{H}" rx="16" fill="url(#intro)"/>'
-           + text(W / 2, 236, "laplus", size=80, fill="url(#brand)", weight=800, anchor="middle",
+           + laplus_icon(W / 2 - 42, 112, 84, 20)
+           + text(W / 2, 268, "laplus", size=72, fill="url(#brand)", weight=800, anchor="middle",
                   extra='letter-spacing="-2"')
-           + text(W / 2, 292, "Approve your coding agent's 1Password access from your phone.", size=23,
+           + text(W / 2, 322, "Approve your coding agent's 1Password access from your phone.", size=23,
                   fill="#e6edf3", weight=500, anchor="middle")
-           + text(W / 2, 328, "A tap on your phone when you're away · Touch ID at your Mac · every item named",
+           + text(W / 2, 358, "A tap on your phone when you're away · Touch ID at your Mac · every item named",
                   size=15, fill="#8b949e", anchor="middle")
            + "</g>")
 
@@ -445,6 +458,7 @@ svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewB
 <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
 <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity="0.45"/></filter>
 <clipPath id="panel"><rect x="{PX}" y="{PY}" width="{PW}" height="{PH}" rx="12"/></clipPath>
+<image id="laplus-icon" href="{ICON_DATA_URI}" width="180" height="180" preserveAspectRatio="xMidYMid slice"/>
 {''.join(defs)}
 </defs>
 <rect width="{W}" height="{H}" rx="16" fill="url(#bg)"/>

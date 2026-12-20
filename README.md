@@ -1,4 +1,4 @@
-# laplus
+<h1><img src="crates/laplus/web/icon.png" width="36" height="36" align="absmiddle" alt=""> laplus</h1>
 
 An approval gate between coding agents (Claude Code, Antigravity) and the 1Password CLI on
 macOS. Each agent session must be approved **once per 1Password item** it
