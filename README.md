@@ -1,13 +1,13 @@
 <h1><img src="crates/laplus/web/icon.png" width="36" height="36" align="absmiddle" alt=""> laplus</h1>
 
 An approval gate between coding agents (Claude Code, Antigravity) and the 1Password CLI on
-macOS. Each agent session must be approved **once per 1Password item** it
-reads, and **every time** it writes. At the Mac, approval is a Touch ID prompt
-that names the session, the item, the reason and the command. Away from the
-Mac (screen locked, or idle 2 minutes) it is a push notification on the phone,
+macOS — whether the agent runs **locally or on a remote Mac**. Each agent session must be approved **once per 1Password item** it
+reads, and **every time** it writes. At your MacBook, approval is a Touch ID prompt
+that names the host, session, item, reason and command. Away from the
+Mac (screen locked, or idle 2 minutes) it is a push notification on your phone,
 approved with Face ID in laplus's own Home Screen app (`laplus phone`), or
 through another *away approver* you choose (such as
-[psycommux](https://github.com/hongqn/psycommux)).
+[psycommux](https://github.com/hongqn/psycommux)). Remote machines never need 1Password installed: their `op` shim forwards requests over a Unix socket to your MacBook for biometric approval.
 
 ![laplus demo: without laplus, an agent that needs a secret while you are away waits on a 1Password prompt nobody sees; with laplus the request comes to your phone; at the Mac, Touch ID once per item and session; writes ask every time](docs/demo/demo.svg)
 
@@ -30,6 +30,13 @@ asked for Touch ID again, and the prompt never said what was being read.
 laplus is one long-lived process (a launch agent), so 1Password authorizes it
 once. It runs `op` for agents and makes the per-session, per-item decision
 itself.
+
+The same model solves **remote coding agents**: if you run agents on a remote Mac
+(e.g. a Mac Studio or build box), you don't have to sign in to 1Password there or
+hand out broad service-account tokens. Drop the `laplus` shim (`op`) on the
+remote machine and forward a Unix socket back to your MacBook — when a remote
+agent needs a secret, Touch ID pops up on your MacBook (or Face ID on your phone)
+while 1Password never leaves your personal machine.
 
 ## How it works
 
@@ -126,15 +133,23 @@ never a value.
 - `laplus phone reset`: forget every paired phone. Log: `~/.laplus/phone.log`; state:
   `~/.laplus/phone.json` (0600: VAPID key, passkeys' public keys, subscriptions, cookie hashes).
 
-## Agents on another Mac
+## Remote agents, local 1Password
 
-Agents can run on another Mac (e.g. a Mac Studio reached with Rex) while
-1Password and the approvals stay on this one. There, `op` is the same shim; it
-finds its `claude` session locally and sends the request, naming that session,
-through `~/.laplus/upstream.sock`: a Rex forward of this Mac's
-`~/.laplus/remote.sock`. The gate is unchanged: Touch ID here, the phone when
-you are away. Prompts name the host (`macstudio · symphony · 42e457c0`), and a
-remote session never shares grants with a local one.
+Run coding agents on another Mac (e.g. a headless Mac Studio reached over Rex or SSH)
+while **1Password and biometric approvals stay on your MacBook**. No 1Password app,
+no `op` sign-in, and no service-account tokens are needed on the remote machine.
+
+```
+remote Mac (no 1Password)                          your MacBook (1Password + Touch ID)
+agent ── op (shim) ── ~/.laplus/upstream.sock ──> ~/.laplus/remote.sock ──> laplus serve
+         finds local claude/agy session   (Rex / SSH forward)   Touch ID / phone Face ID ──> real op
+```
+
+There, `op` is the same shim; it finds its `claude` or `agy` session locally and
+sends the request, naming that session, through `~/.laplus/upstream.sock`: a forward
+of this Mac's `~/.laplus/remote.sock`. The gate is unchanged: Touch ID here, the
+phone when you are away. Prompts name the host (`macstudio · symphony · 42e457c0`),
+and a remote session never shares grants with a local one.
 
 - On the remote host there is no daemon and no 1Password; the shim never falls
   back to a local `op`. With the forward down, `op` there fails.
@@ -142,7 +157,8 @@ remote session never shares grants with a local one.
   `--in-file`, `--template` and `document create/edit` are refused from a remote
   host. `op inject -i/-o` and `op run --env-file` work: the shim reads and
   writes those files on its own host.
-- This Mac has to be awake and online, with the forward up.
+- This Mac has to be awake and online, with the forward up (any Unix socket forward
+  works, e.g. Rex or `ssh -R ~/.laplus/upstream.sock:~/.laplus/remote.sock`).
 
 ```sh
 cargo xtask install-remote studio   # shim on the Rex host `studio`, forward agent here
@@ -150,7 +166,7 @@ cargo xtask install-remote studio   # shim on the Rex host `studio`, forward age
 
 It installs `~/.local/laplus/bin/laplus` there with `op` links in that directory
 and in `~/.local/bin`, and the launch agent `local.laplus.forward.studio` here
-(`rex -S studio forward new -R …`, log `~/.laplus/forward-studio.log`).
+(`laplus forward …`, log `~/.laplus/forward-studio.log`).
 
 ## Limits
 
