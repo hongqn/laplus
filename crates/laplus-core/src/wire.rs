@@ -68,7 +68,7 @@ pub enum Call {
     /// Run `op <argv>` (after approval, if needed).
     Op {
         argv: Vec<String>,
-        /// Standard input for `op inject` without `--in-file`.
+        /// Standard input (`op inject` without `--in-file`, or piped JSON for `op item create`).
         #[serde(default, with = "b64_opt", skip_serializing_if = "Option::is_none")]
         stdin: Option<Vec<u8>>,
     },

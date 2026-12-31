@@ -20,6 +20,18 @@ const FAKE_OP: &str = r#"#!/bin/sh
 case "$1" in
   read) for a; do last="$a"; done; printf 'VALUE[%s]' "$last" ;;
   vault) echo "VAULTS" ;;
+  item)
+    if [ "$2" = "create" ] && [ -p /dev/stdin ]; then
+      body=$(cat)
+      if [ -z "$body" ]; then
+        echo "invalid JSON in piped input" >&2
+        exit 1
+      fi
+      printf 'CREATED %s\n' "$body"
+    else
+      echo "OP $*"
+    fi
+    ;;
   *) echo "OP $*" ;;
 esac
 "#;
@@ -275,6 +287,34 @@ fn inject_resolves_template_refs_and_writes_private_file() {
         0o600
     );
     assert_eq!(e.asked().len(), 2, "a new session asks again");
+}
+
+#[test]
+fn item_create_works_with_args_and_with_piped_json() {
+    let e = setup(true);
+    let r = e.session("op item create --category login --title Foo password=bar");
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(
+        stdout(&r),
+        "OP item create --category login --title Foo password=bar\n"
+    );
+
+    let r = e.session(r#"printf '{"title":"Foo"}' | op item create --vault V"#);
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "CREATED {\"title\":\"Foo\"}\n");
+
+    let r = e.remote_session("op item create --category login --title Bar password=baz");
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(
+        stdout(&r),
+        "OP item create --category login --title Bar password=baz\n"
+    );
+
+    let r = e.remote_session(r#"printf '{"title":"Bar"}' | op item create --vault V"#);
+    assert!(r.status.success(), "{}", stderr(&r));
+    assert_eq!(stdout(&r), "CREATED {\"title\":\"Bar\"}\n");
+
+    assert_eq!(e.asked().len(), 4, "every write asks");
 }
 
 #[test]

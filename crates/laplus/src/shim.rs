@@ -13,7 +13,7 @@
 //! output masking of the real `op run` is not reproduced.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
@@ -114,6 +114,10 @@ fn op(route: &Route, argv: Vec<String>, sub: Option<&str>) -> io::Result<ExitCod
         let mut buf = vec![];
         io::stdin().read_to_end(&mut buf)?;
         Some(buf)
+    } else if policy::accepts_optional_stdin(&argv) && !io::stdin().is_terminal() {
+        let mut buf = vec![];
+        io::stdin().read_to_end(&mut buf)?;
+        (!buf.is_empty()).then_some(buf)
     } else {
         None
     };

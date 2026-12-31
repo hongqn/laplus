@@ -361,6 +361,20 @@ pub fn local_file(argv: &[String]) -> Option<String> {
     (cmd == "document" && ["create", "edit"].contains(&sub)).then(|| format!("document {sub}"))
 }
 
+/// Whether `argv` accepts an optional JSON template on standard input
+/// (`op item create`, when not given a `--template` file).
+pub fn accepts_optional_stdin(argv: &[String]) -> bool {
+    let args = strip_global(argv);
+    let [cmd, sub, rest @ ..] = args.as_slice() else {
+        return false;
+    };
+    if cmd != "item" || sub != "create" {
+        return false;
+    }
+    let a = Args::parse(rest);
+    matches!(a.get("--template"), None | Some("-"))
+}
+
 /// Hide values in `field=value` assignments (op item create/edit) for display.
 pub fn mask_assignments(args: &[String]) -> Vec<String> {
     args.iter()
@@ -416,6 +430,21 @@ mod tests {
             Some("document edit")
         );
         assert_eq!(f(&["document", "get", "C"]), None);
+    }
+
+    #[test]
+    fn accepts_optional_stdin_only_for_item_create_without_template_file() {
+        let ok = |args: &[&str]| accepts_optional_stdin(&v(args));
+        assert!(ok(&["item", "create"]));
+        assert!(ok(&["--account", "me", "item", "create", "--vault", "V"]));
+        assert!(ok(&["item", "create", "--template", "-"]));
+        assert!(!ok(&["item", "create", "--template", "t.json"]));
+        assert!(!ok(&["item", "create", "--template=t.json"]));
+        assert!(!ok(&["item", "edit", "Foo"]));
+        assert!(!ok(&["item", "get", "Foo"]));
+        assert!(!ok(&["read", "op://V/I/f"]));
+        assert!(!ok(&["inject"]));
+        assert!(!ok(&[]));
     }
 
     #[test]

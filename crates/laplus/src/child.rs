@@ -16,16 +16,22 @@ pub fn run(
 ) -> io::Result<Option<Output>> {
     let mut child = cmd
         .process_group(0)
-        .stdin(Stdio::piped())
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let input = stdin.unwrap_or_default().to_vec();
-    let mut pipe_in = child.stdin.take();
-    let writer = thread::spawn(move || {
-        if let Some(p) = pipe_in.as_mut() {
-            let _ = p.write_all(&input);
-        }
+    let writer = stdin.map(|bytes| {
+        let input = bytes.to_vec();
+        let mut pipe_in = child.stdin.take();
+        thread::spawn(move || {
+            if let Some(p) = pipe_in.as_mut() {
+                let _ = p.write_all(&input);
+            }
+        })
     });
     let mut out = child.stdout.take();
     let mut err = child.stderr.take();
@@ -45,7 +51,9 @@ pub fn run(
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let _ = writer.join();
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     let stdout = read_out.join().unwrap_or_default();
     let stderr = read_err.join().unwrap_or_default();
     Ok(status.map(|status| Output {
@@ -97,6 +105,20 @@ mod tests {
         .unwrap();
         assert!(out.is_none());
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn none_stdin_is_not_a_pipe() {
+        // Real `op item create` treats a piped stdin as a JSON template and
+        // fails with "invalid JSON in piped input" on an empty pipe.
+        let out = run(
+            Command::new("/bin/sh").args(["-c", "test ! -p /dev/stdin"]),
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(out.status.success(), "stdin must not be a pipe when None");
     }
 
     #[test]
