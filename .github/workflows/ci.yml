@@ -13,7 +13,9 @@ permissions:
 
 jobs:
   verify:
-    runs-on: macos-15
+    # Standard macos-15 (arm64) runners frequently hit capacity limits and
+    # time out in queue; macos-15-intel uses a separate pool.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v5
       - run: rustup show # installs the toolchain in rust-toolchain.toml
